@@ -1,4 +1,5 @@
-import { config } from '../../config/config.js'
+import { config, emailReplyToFor, emailSenderFor } from '../../config/config.js'
+import nodemailer from 'nodemailer'
 
 /** The small slice of Fastify's logger the mailer needs. */
 export type EmailLogger = {
@@ -34,6 +35,24 @@ export function getEmailOutbox(): EmailMessage[] {
 
 export function clearEmailOutbox(): void {
   outbox.length = 0
+}
+
+/** Lazily created SMTP transporter; reused across sends for connection pooling. */
+let smtpTransport: nodemailer.Transporter | undefined
+
+function getSmtpTransport(): nodemailer.Transporter | undefined {
+  if (smtpTransport) return smtpTransport
+  if (!config.SMTP_HOST || !config.SMTP_USER || !config.SMTP_PASS) return undefined
+  smtpTransport = nodemailer.createTransport({
+    host: config.SMTP_HOST,
+    port: config.SMTP_PORT,
+    secure: config.SMTP_SECURE,
+    auth: {
+      user: config.SMTP_USER,
+      pass: config.SMTP_PASS,
+    },
+  })
+  return smtpTransport
 }
 
 /**
@@ -81,6 +100,10 @@ export async function sendEmail(message: EmailMessage, logger?: EmailLogger): Pr
       }
       case 'resend': {
         await sendViaResend(message, logger)
+        break
+      }
+      case 'smtp': {
+        await sendViaSmtp(message, logger)
         break
       }
     }
@@ -141,4 +164,32 @@ async function sendViaResend(message: EmailMessage, logger?: EmailLogger): Promi
     const text = await response.text().catch(() => '')
     throw new Error(`resend HTTP ${response.status}: ${text.slice(0, 500)}`)
   }
+}
+
+/* Hostinger SMTP — single verified connection sends from any category address.
+   The From address is resolved per email kind via emailSenderFor(); Reply-To via
+   emailReplyToFor(). Failures surface as `provider_error` so a mail outage never
+   breaks the caller. */
+async function sendViaSmtp(message: EmailMessage, logger?: EmailLogger): Promise<void> {
+  const transport = getSmtpTransport()
+  if (!transport) {
+    logger?.warn(
+      { event: 'email.skipped', reason: 'missing_key', to: message.to, kind: message.kind },
+      'smtp configured but SMTP_HOST/SMTP_USER/SMTP_PASS is unset',
+    )
+    return
+  }
+
+  const from = emailSenderFor(message.kind ?? '')
+  const replyTo = emailReplyToFor(message.kind ?? '')
+
+  await transport.sendMail({
+    from,
+    to: message.to,
+    subject: message.subject,
+    ...(message.text ? { text: message.text } : {}),
+    ...(message.html ? { html: message.html } : {}),
+    ...(replyTo ? { replyTo } : {}),
+    ...(message.listUnsubscribe ? { headers: { 'List-Unsubscribe': message.listUnsubscribe } } : {}),
+  })
 }

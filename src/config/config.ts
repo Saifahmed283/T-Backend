@@ -50,15 +50,37 @@ const schema = z.object({
   // Outbound email. Disabled by default so local and test runs are silent and
   // a misconfigured deployment cannot accidentally send mail. `log` writes the
   // rendered message to the server log; `memory` keeps it in-process for tests.
-  // A real transactional provider plugs in behind the same sendEmail() call.
+  // `smtp` plugs in Hostinger SMTP; `resend` plugs in Resend.
   EMAIL_ENABLED: booleanish.optional(),
-  EMAIL_PROVIDER: z.enum(['log', 'memory', 'resend']).default('log'),
+  EMAIL_PROVIDER: z.enum(['log', 'memory', 'smtp', 'resend']).default('log'),
   EMAIL_FROM: z.string().min(3).default('TerraMorph <notifications@askterramorph.com>'),
+  // Reply-to address used when the SMTP sender differs from the reply target.
+  EMAIL_REPLY_TO: z.string().email().optional(),
+  // Single Hostinger SMTP connection used for all categories. Any verified
+  // mailbox on the domain can authenticate; the From address is selected per
+  // category below.
+  SMTP_HOST: z.string().min(1).optional(),
+  SMTP_PORT: z.coerce.number().int().positive().default(465),
+  // true = SSL/TLS on port 465; false = STARTTLS on port 587.
+  SMTP_SECURE: booleanish.optional(),
+  SMTP_USER: z.string().min(1).optional(),
+  SMTP_PASS: z.string().min(1).optional(),
+  // Per-category sender addresses. All must be @askterramorph.com mailboxes
+  // verified in Hostinger. Fall back to EMAIL_FROM when unset.
+  EMAIL_FROM_SUBMISSIONS: z.string().email().optional(),
+  EMAIL_FROM_ADMIN: z.string().email().optional(),
+  EMAIL_FROM_AUTH: z.string().email().optional(),
+  EMAIL_FROM_FINANCE: z.string().email().optional(),
+  EMAIL_FROM_SUPPORT: z.string().email().optional(),
+  EMAIL_FROM_COMPLAINTS: z.string().email().optional(),
+  EMAIL_FROM_ADVISORY: z.string().email().optional(),
+  EMAIL_FROM_INFO: z.string().email().optional(),
+  EMAIL_FROM_OWNER: z.string().email().optional(),
+  // Where new public-site submissions are announced. When omitted, admin notices
+  // are skipped; receipts to submitters still send.
+  ADMIN_NOTIFICATION_EMAIL: z.string().email().optional(),
   // Resend API key. Only consulted when EMAIL_PROVIDER=resend.
   RESEND_API_KEY: z.string().min(20).optional(),
-  // Where new site submissions are announced. When unset, admin notices are
-  // skipped (receipts to the submitter still send when email is enabled).
-  ADMIN_NOTIFICATION_EMAIL: z.string().email().optional(),
   // Password-reset links are single-use and expire quickly. The token itself is
   // never stored; only an HMAC digest is.
   PASSWORD_RESET_TTL_MINUTES: z.coerce.number().int().min(5).max(1_440).default(30),
@@ -123,11 +145,15 @@ export const config = {
   // Email is honest about its capability: disabled unless a provider with
   // usable credentials is configured. `log`/`memory` are transports (no
   // credentials), so an explicit `EMAIL_ENABLED` still gates them — tests set
-  // it. `resend` needs `RESEND_API_KEY`; without it email is a no-op, not an
-  // error.
+  // it. `resend` needs `RESEND_API_KEY`; `smtp` needs SMTP_USER + SMTP_PASS.
+  // Without credentials email is a no-op, not an error.
   EMAIL_ENABLED:
     parsed.EMAIL_ENABLED ??
-    (parsed.EMAIL_PROVIDER === 'resend' ? Boolean(parsed.RESEND_API_KEY) : false),
+    (parsed.EMAIL_PROVIDER === 'resend'
+      ? Boolean(parsed.RESEND_API_KEY)
+      : parsed.EMAIL_PROVIDER === 'smtp'
+        ? Boolean(parsed.SMTP_USER && parsed.SMTP_PASS)
+        : false),
   PASSWORD_RESET_TTL_MS: parsed.PASSWORD_RESET_TTL_MINUTES * 60 * 1000,
   isProduction,
   isTest,
@@ -139,6 +165,42 @@ export const config = {
       parsed.S3_ACCESS_KEY_ID &&
       parsed.S3_SECRET_ACCESS_KEY,
   ),
+};
+
+/**
+ * Returns the From address for a given email kind, falling back to EMAIL_FROM.
+ * All category senders live on @askterramorph.com and are verified in Hostinger.
+ */
+export function emailSenderFor(kind: string): string {
+  const byKind: Record<string, string | undefined> = {
+    'submission.receipt': parsed.EMAIL_FROM_SUBMISSIONS,
+    'submission.admin': parsed.EMAIL_FROM_ADMIN,
+    'auth.password_reset': parsed.EMAIL_FROM_AUTH,
+    'auth.verification': parsed.EMAIL_FROM_AUTH,
+    'auth.welcome': parsed.EMAIL_FROM_AUTH,
+    'finance.invoice': parsed.EMAIL_FROM_FINANCE,
+    'finance.receipt': parsed.EMAIL_FROM_FINANCE,
+    'support.ticket': parsed.EMAIL_FROM_SUPPORT,
+    'support.reply': parsed.EMAIL_FROM_SUPPORT,
+    'complaint.ack': parsed.EMAIL_FROM_COMPLAINTS,
+    'complaint.escalation': parsed.EMAIL_FROM_COMPLAINTS,
+    'advisory.proposal': parsed.EMAIL_FROM_ADVISORY,
+    'advisory.deliverable': parsed.EMAIL_FROM_ADVISORY,
+    'info.newsletter': parsed.EMAIL_FROM_INFO,
+    'info.announcement': parsed.EMAIL_FROM_INFO,
+    'owner.alert': parsed.EMAIL_FROM_OWNER,
+  };
+  const mapped = byKind[kind];
+  if (mapped) return mapped;
+  return parsed.EMAIL_FROM;
+}
+
+/**
+ * Returns the Reply-To address for a given email kind, falling back to
+ * EMAIL_REPLY_TO then EMAIL_FROM.
+ */
+export function emailReplyToFor(kind: string): string | undefined {
+  return parsed.EMAIL_REPLY_TO ?? parsed.EMAIL_FROM;
 }
 
 export type Config = typeof config
