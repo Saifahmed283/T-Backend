@@ -76,6 +76,10 @@ const schema = z.object({
   EMAIL_FROM_ADVISORY: z.string().email().optional(),
   EMAIL_FROM_INFO: z.string().email().optional(),
   EMAIL_FROM_OWNER: z.string().email().optional(),
+  // Catch-all: receives copy of EVERY admin notification (real-time).
+  NOTIFICATION_CATCHALL_EMAIL: z.string().email().optional(),
+  // Urgent: receives only high-priority alerts (submissions + system).
+  NOTIFICATION_URGENT_EMAIL: z.string().email().optional(),
   // Where new public-site submissions are announced. When omitted, admin notices
   // are skipped; receipts to submitters still send.
   ADMIN_NOTIFICATION_EMAIL: z.string().email().optional(),
@@ -189,6 +193,8 @@ export function emailSenderFor(kind: string): string {
     'info.newsletter': parsed.EMAIL_FROM_INFO,
     'info.announcement': parsed.EMAIL_FROM_INFO,
     'owner.alert': parsed.EMAIL_FROM_OWNER,
+    'notification.catchall': parsed.EMAIL_FROM_ADMIN,
+    'notification.urgent': parsed.EMAIL_FROM_OWNER,
   };
   const mapped = byKind[kind];
   if (mapped) return mapped;

@@ -152,9 +152,31 @@ function escapeHtml(value: string): string {
 }
 
 /**
+ * Submission kinds that trigger an urgent alert to the owner. Everything else
+ * goes to catch-all + admin only.
+ */
+const URGENT_KINDS: Set<SubmissionKind> = new Set([
+  'JOB_APPLICATION',
+  'TENDER_INTEREST',
+  'EXPERT_REGISTRATION',
+  'TEAM_PROPOSAL',
+  'SEAT_RESERVATION',
+]);
+
+function isUrgent(kind: SubmissionKind): boolean {
+  return URGENT_KINDS.has(kind);
+}
+
+/**
  * Announce a new public-site submission to the team and acknowledge it to the
  * sender. Both messages are best-effort; a mail outage must never turn a
  * successfully recorded submission into an error for the visitor.
+ *
+ * Routing:
+ *   - Admin notice        → ADMIN_NOTIFICATION_EMAIL (inquiry@)
+ *   - Catch-all copy      → NOTIFICATION_CATCHALL_EMAIL (terramorphexpertshouse@gmail.com)
+ *   - Urgent alert        → NOTIFICATION_URGENT_EMAIL (mbaraka@askterramorph.com)
+ *   - Submitter receipt   → submitter's email (except CONTRIBUTION)
  *
  * `CONTRIBUTION` receipts are deliberately excluded — contributors opt out of
  * email. The admin notice still goes to `ADMIN_NOTIFICATION_EMAIL` when set.
@@ -163,16 +185,17 @@ export async function notifySubmissionCreated(submission: SubmissionNotification
   const label = LABELS[submission.kind]
   const locale = submission.locale ?? 'en'
   const jobs: Promise<unknown>[] = []
+  const adminTemplateResult = adminTemplate(submission.kind, label, submission, locale)
 
+  // Admin notice
   if (config.ADMIN_NOTIFICATION_EMAIL) {
-    const admin = adminTemplate(submission.kind, label, submission, locale)
     jobs.push(
       sendEmail(
         {
           to: config.ADMIN_NOTIFICATION_EMAIL,
-          subject: admin.subject,
-          text: admin.text,
-          html: admin.html,
+          subject: adminTemplateResult.subject,
+          text: adminTemplateResult.text,
+          html: adminTemplateResult.html,
           kind: 'submission.admin',
         },
         logger,
@@ -182,6 +205,38 @@ export async function notifySubmissionCreated(submission: SubmissionNotification
     logger?.warn(
       { event: 'email.skipped', reason: 'no_admin_recipient', submissionId: submission.id, kind: submission.kind },
       'ADMIN_NOTIFICATION_EMAIL is unset; submission notice not sent',
+    )
+  }
+
+  // Catch-all: real-time copy of every admin notification
+  if (config.NOTIFICATION_CATCHALL_EMAIL) {
+    jobs.push(
+      sendEmail(
+        {
+          to: config.NOTIFICATION_CATCHALL_EMAIL,
+          subject: `[Catch-all] ${adminTemplateResult.subject}`,
+          text: adminTemplateResult.text,
+          html: adminTemplateResult.html,
+          kind: 'notification.catchall',
+        },
+        logger,
+      ),
+    )
+  }
+
+  // Urgent: high-priority submissions only → owner
+  if (isUrgent(submission.kind) && config.NOTIFICATION_URGENT_EMAIL) {
+    jobs.push(
+      sendEmail(
+        {
+          to: config.NOTIFICATION_URGENT_EMAIL,
+          subject: `[URGENT] ${adminTemplateResult.subject}`,
+          text: adminTemplateResult.text,
+          html: adminTemplateResult.html,
+          kind: 'notification.urgent',
+        },
+        logger,
+      ),
     )
   }
 
