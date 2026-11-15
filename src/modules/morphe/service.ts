@@ -235,10 +235,10 @@ export async function handleChat(input: ChatInput): Promise<ChatOutput> {
     if (!rec) throw new Error("Failed to create Morphe session");
   }
 
-  // If the user sent a message, check the knowledge base first.
+  // If the user sent a message AND knowledge search is enabled, check the knowledge base first.
   // Knowledge questions are answered directly without advancing the flow
   // state, so asking "what is G2?" mid-conversation won't derail intake.
-  if (input.message) {
+  if (input.message && useSearch) {
     const kb = findKnowledgeAnswer(input.message, lang)
     if (kb) {
       return {
@@ -248,7 +248,7 @@ export async function handleChat(input: ChatInput): Promise<ChatOutput> {
         terminal: false,
         slots: rec.slots,
         links: (kb.links ?? []).map((l) => ({ id: l.id, url: l.url, label: l.label })),
-        searchUsed: useSearch,
+        searchUsed: true,
       }
     }
   }
