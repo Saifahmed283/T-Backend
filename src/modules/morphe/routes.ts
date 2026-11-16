@@ -14,7 +14,7 @@ import { handleChat, getHealth } from "./service.js";
 const chatBodySchema = z
   .object({
     session_id: z.string().uuid().nullable().optional(),
-    message: z.string().max(2000).nullable().optional(),
+    message: z.string().trim().max(2000).nullable().optional(),
     lang: z.enum(["en", "ar"]).default("en"),
     use_search: z.boolean().default(false),
   })

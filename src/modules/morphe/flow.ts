@@ -106,9 +106,31 @@ export class FlowEngine {
     const slot: Partial<FlowSlot> = {};
     const email = EMAIL_RE.exec(text);
     const phone = PHONE_RE.exec(text);
-    // Also capture a naive name: first capitalized word sequence near "I'm" / "name is"
-    if (email) slot.email = email[0];
+    if (email) slot.email = email[0].toLowerCase();
     if (phone) slot.phone = phone[1].trim();
+
+    // Naive name extraction: look for common patterns, otherwise take a short
+    // leading segment before email/phone/comma when it looks like a name.
+    const namePatterns = [
+      /(?:\bmy name is\b|\bi am\b|\bi'm\b|\bname\s*[:\-]?\s*)([A-Za-z\u0600-\u06FF][A-Za-z\u0600-\u06FF\s'.-]{1,40})/i,
+      /(?:\bاسمي\b|\bانا\b|\bأنا\b)\s*[:\-]?\s*([\p{L}\s'.-]{2,40})/iu,
+    ];
+    for (const re of namePatterns) {
+      const m = re.exec(text);
+      if (m?.[1]) {
+        const candidate = m[1].trim().replace(/[\s,.;:!?]+$/g, "");
+        if (candidate && candidate.split(/\s+/).length <= 5) {
+          slot.name = candidate;
+          break;
+        }
+      }
+    }
+    if (!slot.name) {
+      const beforeContact = text.split(/[,\n]|@|\+?\d{3,}/)[0]?.trim() ?? "";
+      if (beforeContact && !EMAIL_RE.test(beforeContact) && beforeContact.split(/\s+/).length <= 4 && beforeContact.length >= 2) {
+        slot.name = beforeContact.replace(/[\s,.;:!?]+$/g, "");
+      }
+    }
     return slot;
   }
 

@@ -576,7 +576,7 @@ Governs use of askterramorph.com, the client portal, and advisory services.
 • Clients receive a perpetual, non-exclusive licence to use deliverables internally`,
     ar: `شروط الخدمة
 
-ت تحكم استخدام askterramorph.com، وبوابة العميل، وخدمات الاستشارات.
+تحكم استخدام askterramorph.com، وبوابة العميل، وخدمات الاستشارات.
 
 • النطاق والمخرجات والجدول الزمني والرسوم تُحدّد في كل خطاب تعاقد
 • السرية: 3 سنوات من الإفصاح

@@ -22,7 +22,7 @@ export const FLOW_CONFIG = {
         "Hi, I'm Morphe - TerraMorph's intake assistant. I help turn ideas into leveraged, delivered projects. What brings you here today?",
       ],
       sayAr: [
-        "أهلاً، أنا مورفي - مساعد الاستقبال في شركة تيرامورف. أساعد في تحويل الأفكار إلى مشاريع تُنفّذ وتُقدّم. ماذا bringsك اليوم؟",
+        "أهلاً، أنا مورفي - مساعد الاستقبال في شركة تيرامورف. أساعد في تحويل الأفكار إلى مشاريع تُنفّذ وتُقدّم. ما الذي يجلبك اليوم؟",
       ],
       expectsSlot: "visitor_type",
       intents: ["new_idea", "partner_inquiry", "general_question", "just_browsing"],
@@ -218,7 +218,7 @@ export interface ChatOutput {
   terminal: boolean;
   slots: FlowSlot;
   links: Array<{ id: string; url: string; label: string }>;
-  searchUsed?: boolean;
+  search_used?: boolean;
 }
 
 export async function handleChat(input: ChatInput): Promise<ChatOutput> {
@@ -237,19 +237,23 @@ export async function handleChat(input: ChatInput): Promise<ChatOutput> {
 
   // If the user sent a message AND knowledge search is enabled, check the knowledge base first.
   // Knowledge questions are answered directly without advancing the flow
-  // state, so asking "what is G2?" mid-conversation won't derail intake.
+  // state, so asking "what is LDIA?" mid-conversation won't derail intake.
   if (input.message && useSearch) {
-    const kb = findKnowledgeAnswer(input.message, lang)
+    const kb = findKnowledgeAnswer(input.message, lang);
     if (kb) {
       return {
         sessionId,
         reply: lang === "ar" ? kb.ar : kb.en,
         state: rec.state,
         terminal: false,
-        slots: rec.slots,
-        links: (kb.links ?? []).map((l) => ({ id: l.id, url: l.url, label: l.label })),
-        searchUsed: true,
-      }
+        slots: { ...rec.slots },
+        links: (kb.links ?? []).map((l) => ({
+          id: l.id,
+          url: l.url,
+          label: lang === "ar" && l.labelAr ? l.labelAr : l.label,
+        })),
+        search_used: true,
+      };
     }
   }
 
@@ -268,7 +272,7 @@ export async function handleChat(input: ChatInput): Promise<ChatOutput> {
 
   // On terminal handoff with contact info, persist as a lead Submission.
   // Non-blocking: a chat must never fail because lead persistence failed.
-  if (result.terminal && (result.slots.email || result.slots.name)) {
+  if (result.terminal && (result.slots.email || result.slots.phone || result.slots.name || result.slots.rawContactText)) {
     void captureLead(result.slots, sessionId, lang).catch((err) => {
       console.error("Morphe lead persistence failed:", err);
     });
@@ -281,7 +285,7 @@ export async function handleChat(input: ChatInput): Promise<ChatOutput> {
     terminal: result.terminal,
     slots: result.slots,
     links: result.links.map((l) => ({ id: l.id, url: l.url, label: l.label })),
-    searchUsed: useSearch,
+    search_used: false,
   };
 }
 
