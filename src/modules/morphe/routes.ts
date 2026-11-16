@@ -14,9 +14,21 @@ import { handleChat, getHealth } from "./service.js";
 const chatBodySchema = z
   .object({
     session_id: z.string().uuid().nullable().optional(),
-    message: z.string().trim().max(2000).nullable().optional(),
+    message: z.string().trim().max(4000).nullable().optional(),
     lang: z.enum(["en", "ar"]).default("en"),
     use_search: z.boolean().default(false),
+    voice_gender: z.enum(["female", "male"]).optional(),
+    attachments: z
+      .array(
+        z.object({
+          name: z.string().max(255),
+          type: z.string().max(100).optional(),
+          size: z.number().int().nonnegative().max(10_000_000).optional(),
+          text: z.string().max(8000).optional(),
+        })
+      )
+      .max(5)
+      .optional(),
   })
   .strict();
 
@@ -38,6 +50,8 @@ export async function registerMorpheRoutes(fastify: FastifyInstance) {
         message: body.message ?? null,
         lang: body.lang,
         useSearch: body.use_search,
+        voiceGender: body.voice_gender,
+        attachments: body.attachments,
       });
       return reply.send(result);
     },

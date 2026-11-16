@@ -724,7 +724,13 @@ Certified trainers listed on a public register`,
   },
 ]
 
-export function findKnowledgeAnswer(text: string, _lang: Lang): KnowledgeEntry | null {
+export interface KnowledgeMatch {
+  entry: KnowledgeEntry;
+  score: number;
+  citations: Array<{ id: string; title: string; url?: string }>;
+}
+
+export function findKnowledgeAnswer(text: string, _lang: Lang): KnowledgeMatch | null {
   const lower = text.toLowerCase()
   let best: KnowledgeEntry | null = null
   let bestScore = 0
@@ -754,7 +760,12 @@ export function findKnowledgeAnswer(text: string, _lang: Lang): KnowledgeEntry |
   // Teramorph-only: only answer from our own knowledge base. Never fall back to
   // an external web search or a third-party model. If nothing matches, return null
   // so the flow engine handles it as a normal conversation turn.
-  return bestScore > 0 ? best : null
+  if (!best || bestScore <= 0) return null
+  return {
+    entry: best,
+    score: bestScore,
+    citations: (best.links ?? []).map((l) => ({ id: l.id, title: l.label, url: l.url })),
+  }
 }
 
 /**

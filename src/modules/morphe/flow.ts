@@ -24,6 +24,7 @@ export interface FlowSlot {
   partnerCategory?: string;
   visitorType?: string;
   rawContactText?: string;
+  voiceGender?: "female" | "male"; // For gender-appropriate Arabic responses
   [key: string]: unknown;
 }
 
@@ -51,6 +52,7 @@ export interface FlowStepResult {
   terminal: boolean;
   slots: FlowSlot;
   links: FlowLink[];
+  voiceGender?: "female" | "male";
 }
 
 const EMAIL_RE = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/;
@@ -134,10 +136,13 @@ export class FlowEngine {
     return slot;
   }
 
-  step(session: ReturnType<typeof FlowEngine.newSession>, userText: string | null, lang: Lang = "en"): FlowStepResult {
+  step(session: ReturnType<typeof FlowEngine.newSession>, userText: string | null, lang: Lang = "en", voiceGender?: "female" | "male"): FlowStepResult {
     const stateName = session.state;
     const state = this.flow.states[stateName];
     if (!state) throw new Error(`Unknown flow state: ${stateName}`);
+
+    // Store voiceGender in slots for downstream use
+    if (voiceGender) session.slots.voiceGender = voiceGender;
 
     let lastIntent: string | null = null;
 
@@ -174,15 +179,12 @@ export class FlowEngine {
       session.state = nextStateName;
       const nextState = this.flow.states[nextStateName];
       if (!nextState) throw new Error(`Unknown flow state: ${nextStateName}`);
-      // Replace state reference for auto-advance below
-      // (we reassign stateName and fall through)
-      // state = nextState; // not needed, we use session.state below
     }
 
     // Auto-advance through states with no question (e.g. layer commentary)
     let currentState = this.flow.states[session.state];
     while (currentState.autoNext && !currentState.terminal) {
-      const replyLine = this.pickSay(currentState, lang);
+      const replyLine = this.pickSay(currentState, lang, session.slots.voiceGender as "female" | "male" | undefined);
       session.history.push({ state: session.state, text: null, intent: null });
       session.slots._pendingLines = [...(session.slots._pendingLines as string[] ?? []), replyLine];
       session.state = currentState.autoNext;
@@ -197,7 +199,7 @@ export class FlowEngine {
     if (lastIntent && intentReplies && lastIntent in intentReplies) {
       baseReply = intentReplies[lastIntent] ?? "";
     } else if (currentState.say) {
-      baseReply = this.pickSay(currentState, lang);
+      baseReply = this.pickSay(currentState, lang, session.slots.voiceGender as "female" | "male" | undefined);
     } else {
       baseReply = "";
     }
@@ -215,12 +217,42 @@ export class FlowEngine {
       terminal: Boolean(currentState.terminal),
       slots: session.slots,
       links: this.resolveLinks(linkIds, lang),
+      voiceGender: session.slots.voiceGender,
     };
   }
 
-  private pickSay(state: FlowState, lang: Lang): string {
+  private pickSay(state: FlowState, lang: Lang, voiceGender?: "female" | "male"): string {
     const say = lang === "ar" && state.sayAr ? state.sayAr : state.say;
     if (!say || say.length === 0) return "";
-    return say[Math.floor(Math.random() * say.length)];
+    let reply = say[Math.floor(Math.random() * say.length)];
+    // Apply gender-appropriate Arabic formatting
+    if (lang === "ar" && voiceGender) {
+      reply = this.applyArabicGender(reply, voiceGender);
+    }
+    return reply;
+  }
+
+  private applyArabicGender(text: string, voiceGender: "female" | "male"): string {
+    // Replace gender-neutral or masculine forms with gender-appropriate ones
+    if (voiceGender === "female") {
+      return text
+        .replace(/أخبرني/g, "أخبريني")
+        .replace(/يجلبك/g, "يجلبكِ")
+        .replace(/يساعدك/g, "يساعدكِ")
+        .replace(/تحمله/g, "تحملينه")
+        .replace(/خطوة تالية/g, "خطوة تالية")
+        .replace(/رفيقك/g, "رفيقتك")
+        .replace(/مهمتي/g, "مهمتي")
+        .replace(/سأتحول/g, "سأحول")
+        .replace(/أحوّل/g, "أحول")
+        .replace(/أجلبك/g, "أجلبكِ")
+        .replace(/يجلبك اليوم/g, "يجلبكِ اليوم")
+        .replace(/بما يجلبك/g, "بما يجلبكِ")
+        .replace(/سعيد بلقائك/g, "سعيد بلقائكِ")
+        .replace(/أنا مورفي/g, "أنا مورفي")
+        .replace(/رفيق الاستقبال/g, "رفيقة الاستقبال")
+        .replace(/رفيقك في الاستقبال/g, "رفيقتك في الاستقبال");
+    }
+    return text;
   }
 }
