@@ -24,3 +24,8 @@ process.env.FRONTEND_ORIGIN = 'http://localhost:5173'
 process.env.EMAIL_ENABLED = 'true'
 process.env.EMAIL_PROVIDER = 'memory'
 process.env.ADMIN_NOTIFICATION_EMAIL = 'ops@test.local'
+// A developer's local .env may copy notices to a catch-all/urgent inbox. Those
+// are production delivery concerns; the suite asserts on the admin notice and
+// submitter receipt only, so clear them to keep the outbox deterministic.
+delete process.env.NOTIFICATION_CATCHALL_EMAIL
+delete process.env.NOTIFICATION_URGENT_EMAIL

@@ -379,6 +379,234 @@ describe('public submissions', () => {
   })
 })
 
+describe('submission decisions', () => {
+  function multipart(fields: Record<string, string>, file: { name: string; type: string; bytes: Buffer }) {
+    const boundary = '----terramorph-test-boundary'
+    const parts: Buffer[] = []
+    for (const [key, value] of Object.entries(fields)) {
+      parts.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="${key}"\r\n\r\n${value}\r\n`))
+    }
+    parts.push(
+      Buffer.from(
+        `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${file.name}"\r\nContent-Type: ${file.type}\r\n\r\n`,
+      ),
+      file.bytes,
+      Buffer.from(`\r\n--${boundary}--\r\n`),
+    )
+    return {
+      headers: { 'content-type': `multipart/form-data; boundary=${boundary}` },
+      payload: Buffer.concat(parts),
+    }
+  }
+
+  it('guards notes, records the trail and creates an expert on approval', async () => {
+    const created = (
+      await app.inject({
+        method: 'POST',
+        url: '/api/v1/submissions',
+        payload: {
+          kind: 'EXPERT_REGISTRATION',
+          email: 'new-expert@test.local',
+          name: 'Layla Haddad',
+          locale: 'ar',
+          payload: { sector: 'Education', country: 'Jordan' },
+        },
+      })
+    ).json()
+    const cookie = await login('a@test.local')
+
+    // Cannot approve straight from NEW, and a review needs a real note.
+    const jump = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/submissions/${created.id}/status`,
+      headers: { cookie },
+      payload: { status: 'APPROVED', note: 'Looks fine' },
+    })
+    expect(jump.statusCode).toBe(422)
+    expect(jump.json().error.code).toBe('INVALID_TRANSITION')
+
+    const noNote = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/submissions/${created.id}/status`,
+      headers: { cookie },
+      payload: { status: 'IN_REVIEW' },
+    })
+    expect(noNote.statusCode).toBe(400)
+    expect(noNote.json().error.details.fieldErrors.note).toBeTruthy()
+
+    const reviewed = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/submissions/${created.id}/status`,
+      headers: { cookie },
+      payload: { status: 'IN_REVIEW', note: 'Checking credentials' },
+    })
+    expect(reviewed.statusCode).toBe(200)
+    expect(reviewed.json().status).toBe('IN_REVIEW')
+    expect(reviewed.json().reviewedAt).toBeTruthy()
+
+    const approved = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/submissions/${created.id}/status`,
+      headers: { cookie },
+      payload: { status: 'APPROVED', note: 'Credentials verified' },
+    })
+    expect(approved.statusCode).toBe(200)
+    expect(approved.json().status).toBe('APPROVED')
+    expect(approved.json().expertId).toBeTruthy()
+
+    const expert = await prisma.expert.findUnique({ where: { email: 'new-expert@test.local' } })
+    expect(expert).toMatchObject({ name: 'Layla Haddad', sector: 'Education', country: 'Jordan', status: 'VETTED' })
+    expect(expert!.workspaceId).toBe(wsA.id)
+
+    const notes = await prisma.submissionNote.findMany({ where: { submissionId: created.id } })
+    expect(notes.map((n) => n.toStatus)).toEqual(['IN_REVIEW', 'APPROVED'])
+    expect(notes[0]!.body).toBe('Checking credentials')
+
+    const activity = await prisma.activityLog.findMany({ where: { workspaceId: wsA.id } })
+    expect(activity.map((a) => a.type)).toContain('SUBMISSION_APPROVED')
+    const audit = activity.find((a) => a.type === 'SUBMISSION_APPROVED')!
+    expect(audit.userId).toBe(userA.id)
+    expect(audit.metadata).toMatchObject({ submissionId: created.id, expertId: expert!.id })
+
+    const mail = getEmailOutbox().find((m) => m.kind === 'submission.approved')
+    expect(mail?.to).toBe('new-expert@test.local')
+    expect(mail?.subject).toContain('تمت الموافقة')
+
+    const archived = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/submissions/${created.id}/status`,
+      headers: { cookie },
+      payload: { status: 'ARCHIVED' },
+    })
+    expect(archived.statusCode).toBe(200)
+    expect(archived.json().status).toBe('ARCHIVED')
+  })
+
+  it('requires a reason for rejection and links an existing expert without duplicating', async () => {
+    await app.inject({
+      method: 'POST',
+      url: '/api/v1/submissions',
+      payload: { kind: 'JOB_APPLICATION', email: 'expert-a@test.local', name: 'Expert A' },
+    })
+    const listed = await app.inject({ method: 'GET', url: '/api/v1/submissions', headers: { cookie: await login('a@test.local') } })
+    const submission = listed.json().items[0]!
+    const cookie = await login('a@test.local')
+
+    const missing = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/submissions/${submission.id}/status`,
+      headers: { cookie },
+      payload: { status: 'REJECTED' },
+    })
+    expect(missing.statusCode).toBe(400)
+
+    const accepted = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/submissions/${submission.id}/status`,
+      headers: { cookie },
+      payload: { status: 'IN_REVIEW', note: 'Screening the profile' },
+    })
+    expect(accepted.statusCode).toBe(200)
+
+    const rejected = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/submissions/${submission.id}/status`,
+      headers: { cookie },
+      payload: { status: 'REJECTED', reason: 'Role has been filled' },
+    })
+    expect(rejected.statusCode).toBe(200)
+    expect(rejected.json().rejectionReason).toBe('Role has been filled')
+    const mail = getEmailOutbox().find((m) => m.kind === 'submission.rejected')
+    expect(mail?.subject).toMatch(/update on your submission/i)
+    expect(mail?.text).toContain('Role has been filled')
+
+    // A second submission for the same email must reuse the Expert row.
+    const second = await app.inject({
+      method: 'POST',
+      url: '/api/v1/submissions',
+      payload: { kind: 'EXPERT_REGISTRATION', email: 'expert-a@test.local', name: 'Expert A' },
+    })
+    const inReview = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/submissions/${second.json().id}/status`,
+      headers: { cookie },
+      payload: { status: 'IN_REVIEW', note: 'Second application' },
+    })
+    expect(inReview.statusCode).toBe(200)
+    const approved = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/submissions/${second.json().id}/status`,
+      headers: { cookie },
+      payload: { status: 'APPROVED', note: 'Approved again' },
+    })
+    expect(approved.statusCode).toBe(200)
+    const matches = await prisma.expert.findMany({ where: { email: 'expert-a@test.local' } })
+    expect(matches).toHaveLength(1)
+    expect(approved.json().expertId).toBe(matches[0]!.id)
+  })
+
+  it('stores attachments with a capability token and serves them only to admins', async () => {
+    const created = (
+      await app.inject({
+        method: 'POST',
+        url: '/api/v1/submissions',
+        payload: { kind: 'JOB_APPLICATION', email: 'cv@test.local', name: 'CV Sender' },
+      })
+    ).json()
+    const upload = multipart(
+      { token: created.uploadToken, kind: 'CV' },
+      { name: 'cv.pdf', type: 'application/pdf', bytes: Buffer.from('%PDF-1.4 test cv') },
+    )
+    const uploaded = await app.inject({
+      method: 'POST',
+      url: `/api/v1/submissions/${created.id}/attachments`,
+      headers: upload.headers,
+      payload: upload.payload,
+    })
+    expect(uploaded.statusCode).toBe(201)
+    expect(uploaded.json()).toMatchObject({ kind: 'CV', filename: 'cv.pdf', mimeType: 'application/pdf' })
+
+    const denied = await app.inject({
+      method: 'POST',
+      url: `/api/v1/submissions/${created.id}/attachments`,
+      headers: multipart(
+        { token: 'bad.token', kind: 'CV' },
+        { name: 'cv.pdf', type: 'application/pdf', bytes: Buffer.from('%PDF') },
+      ).headers,
+      payload: multipart(
+        { token: 'bad.token', kind: 'CV' },
+        { name: 'cv.pdf', type: 'application/pdf', bytes: Buffer.from('%PDF') },
+      ).payload,
+    })
+    expect(denied.statusCode).toBe(403)
+
+    const cookie = await login('a@test.local')
+    const detail = await app.inject({
+      method: 'GET',
+      url: `/api/v1/submissions/${created.id}`,
+      headers: { cookie },
+    })
+    expect(detail.json().attachments).toHaveLength(1)
+    const attachmentId = detail.json().attachments[0].id
+
+    const content = await app.inject({
+      method: 'GET',
+      url: `/api/v1/submissions/${created.id}/attachments/${attachmentId}/content`,
+      headers: { cookie },
+    })
+    expect(content.statusCode).toBe(200)
+    expect(content.headers['content-type']).toContain('application/pdf')
+    expect(content.headers['content-disposition']).toContain('inline')
+    expect(content.rawPayload.toString()).toContain('%PDF-1.4')
+
+    const anonymous = await app.inject({
+      method: 'GET',
+      url: `/api/v1/submissions/${created.id}/attachments/${attachmentId}/content`,
+    })
+    expect(anonymous.statusCode).toBe(401)
+  })
+})
+
 describe('error envelope and readiness', () => {
   it('returns 400 for malformed JSON instead of 500', async () => {
     const res = await app.inject({

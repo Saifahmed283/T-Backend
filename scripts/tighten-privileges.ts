@@ -12,11 +12,14 @@
 //                                                          password change, and
 //                                                          login lockout counters)
 //   Assignment        SELECT
-//   Expert            SELECT
+//   Expert            SELECT, INSERT, UPDATE     (approval creates or links an
+//                                                  expert from a submission)
 //   ActivityLog       SELECT, INSERT             (content edits append audit rows)
 //   Submission        SELECT, INSERT, UPDATE, DELETE
 //                                                         (public site writes,
 //                                                          admins triage rows)
+//   SubmissionNote    SELECT, INSERT             (append-only decision trail)
+//   SubmissionAttachment SELECT, INSERT, DELETE  (CVs and supporting files)
 //   PasswordResetToken SELECT, INSERT, DELETE    (issue, consume, invalidate)
 //   ContentItem       SELECT, INSERT, UPDATE, DELETE   (content workspace CRUD)
 //   Asset             SELECT, INSERT, UPDATE, DELETE   (media library)
@@ -25,6 +28,9 @@
 //   WorkspaceMember   SELECT, INSERT, DELETE, UPDATE(role, suspendedAt)
 //                                                         (admins invite, remove,
 //                                                          promote/demote, suspend)
+//   DataRequest       SELECT, INSERT, UPDATE, DELETE
+//                                                         (public site submits and
+//                                                          verifies; admins triage)
 //   _prisma_migrations SELECT                    (so migrate deploy works)
 //   public enum types USAGE                     (Prisma binds enum parameters)
 //
@@ -48,15 +54,20 @@ const owner = new PrismaClient({ adapter: new PrismaPg({ connectionString: datas
 const APP = process.env.DB_APP_ROLE ?? 'terramorph_app'
 const OWNER = process.env.DB_OWNER_ROLE ?? 'terramorph-backend_owner'
 
-const SELECT_ONLY = ['"User"', '"Workspace"', '"WorkspaceMember"', '"Assignment"', '"Expert"', '"Submission"', '"_prisma_migrations"']
+const SELECT_ONLY = ['"User"', '"Workspace"', '"WorkspaceMember"', '"Assignment"', '"_prisma_migrations"']
 // Content workspace tables the runtime role fully owns (insert/update/delete).
 const CMS_TABLES = ['"ContentItem"', '"Asset"', '"SiteSetting"']
 // Reset tokens are read (findUnique), inserted (issue) and deleted (consume or
 // invalidate), never updated.
 const RESET_TABLES = ['"PasswordResetToken"']
+// Data subject requests: the public site inserts and verifies them, admins list,
+// update and delete them, so the runtime role needs full DML on this table.
+const DATA_REQUEST_TABLES = ['"DataRequest"']
+// Inbox: public create + admin triage, with an append-only note trail and files.
+const INBOX_TABLES = ['"Expert"', '"Submission"', '"SubmissionNote"', '"SubmissionAttachment"']
 // Session needs reads too: requireAuth loads the session row with findUnique.
-const ALL_TABLES = [...SELECT_ONLY, '"Session"', '"ActivityLog"', ...RESET_TABLES, ...CMS_TABLES]
-const READ_TABLES = [...SELECT_ONLY, '"Session"', '"ActivityLog"', ...RESET_TABLES, ...CMS_TABLES]
+const ALL_TABLES = [...SELECT_ONLY, ...INBOX_TABLES, '"Session"', '"ActivityLog"', ...RESET_TABLES, ...CMS_TABLES, ...DATA_REQUEST_TABLES]
+const READ_TABLES = [...SELECT_ONLY, ...INBOX_TABLES, '"Session"', '"ActivityLog"', ...RESET_TABLES, ...CMS_TABLES, ...DATA_REQUEST_TABLES]
 
 async function snapshot() {
   const rows = await owner.$queryRawUnsafe<{ table_name: string; privileges: string }[]>(
@@ -102,29 +113,35 @@ async function main() {
       await tx.$executeRawUnsafe(`GRANT INSERT, DELETE ON "Session" TO "${APP}"`)
       // resolveSession slides the idle window forward by stamping lastUsedAt.
       await tx.$executeRawUnsafe(`GRANT UPDATE ("lastUsedAt") ON "Session" TO "${APP}"`)
-      // Public site submissions are inserts only; UPDATE and DELETE stay with
-      // the owner role so the runtime role cannot tamper with submitted rows.
-      await tx.$executeRawUnsafe(`GRANT INSERT ON "Submission" TO "${APP}"`)
+      // Public site inserts submissions; admins triage those same rows through
+      // the decision PATCH and DELETE routes, so full DML is required here.
+      await tx.$executeRawUnsafe(`GRANT INSERT, UPDATE, DELETE ON "Submission" TO "${APP}"`)
+      // Approval creates or links an Expert by email; never duplicate blindly.
+      await tx.$executeRawUnsafe(`GRANT INSERT, UPDATE ON "Expert" TO "${APP}"`)
+      // Review notes are append-only; attachments are added and cleaned up with
+      // their submission.
+      await tx.$executeRawUnsafe(`GRANT INSERT ON "SubmissionNote" TO "${APP}"`)
+      await tx.$executeRawUnsafe(`GRANT INSERT, DELETE ON "SubmissionAttachment" TO "${APP}"`)
       // Content edits append audit rows; they are never updated or deleted.
       await tx.$executeRawUnsafe(`GRANT INSERT ON "ActivityLog" TO "${APP}"`)
       // Reset links: issue, consume and invalidate. No UPDATE, so a stored
       // digest cannot be re-pointed at another user.
       await tx.$executeRawUnsafe(`GRANT INSERT, DELETE ON "PasswordResetToken" TO "${APP}"`)
-      // Admins invite and remove members, promote/demote by rewriting the role
-      // column, and suspend/resume by rewriting suspendedAt. INSERT is left to
-      // the owner role; the runtime role only removes and updates members.
-      await tx.$executeRawUnsafe(`GRANT DELETE ON "WorkspaceMember" TO "${APP}"`)
+      // Admins invite (creating member rows), remove, promote/demote by rewriting
+      // the role column, and suspend/resume by rewriting suspendedAt.
+      await tx.$executeRawUnsafe(`GRANT INSERT, DELETE ON "WorkspaceMember" TO "${APP}"`)
       await tx.$executeRawUnsafe(`GRANT UPDATE ("role", "suspendedAt") ON "WorkspaceMember" TO "${APP}"`)
       // Content workspace tables: full DML, updatedAt is written by @updatedAt.
       await tx.$executeRawUnsafe(`GRANT INSERT, UPDATE, DELETE ON ${CMS_TABLES.join(', ')} TO "${APP}"`)
-      // Invites create users; password change writes passwordHash and Prisma's
-      // @updatedAt stamps updatedAt on every update. Email and name are not
-      // writable by the runtime role.
+      // Data subject requests need full DML: public create + verify, admin triage.
+      await tx.$executeRawUnsafe(`GRANT INSERT, UPDATE, DELETE ON ${DATA_REQUEST_TABLES.join(', ')} TO "${APP}"`)
+      // Invites create users; password change writes passwordHash; member edits
+      // write name/email; login lockout writes failedLoginAttempts/lockoutUntil.
       // Prisma's @updatedAt also writes updatedAt on every update, so it is
       // required. No DELETE: removing a member never deletes the account.
       await tx.$executeRawUnsafe(`GRANT INSERT ON "User" TO "${APP}"`)
       await tx.$executeRawUnsafe(
-        `GRANT UPDATE ("passwordHash", "updatedAt") ON "User" TO "${APP}"`,
+        `GRANT UPDATE ("name", "email", "passwordHash", "updatedAt", "failedLoginAttempts", "lockoutUntil") ON "User" TO "${APP}"`,
       )
       await tx.$executeRawUnsafe(`GRANT USAGE ON SCHEMA public TO "${APP}"`)
 
@@ -177,6 +194,9 @@ async function main() {
             has_table_privilege($1,'public."Submission"','DELETE')            AS submission_delete,
             has_table_privilege($1,'public."Expert"','SELECT')                AS expert_select,
             has_table_privilege($1,'public."Expert"','INSERT')                AS expert_insert,
+            has_table_privilege($1,'public."Expert"','UPDATE')                AS expert_update,
+            has_table_privilege($1,'public."SubmissionNote"','INSERT')        AS submission_note_insert,
+            has_table_privilege($1,'public."SubmissionAttachment"','INSERT')  AS submission_attachment_insert,
             has_table_privilege($1,'public."Assignment"','SELECT')            AS assignment_select,
             has_table_privilege($1,'public."Assignment"','UPDATE')            AS assignment_update,
             has_table_privilege($1,'public."ActivityLog"','SELECT')           AS activity_select,
@@ -196,6 +216,10 @@ async function main() {
             has_table_privilege($1,'public."ContentItem"','DELETE')           AS content_delete,
             has_table_privilege($1,'public."Asset"','INSERT')                 AS asset_insert,
             has_table_privilege($1,'public."SiteSetting"','UPDATE')           AS setting_update,
+            has_table_privilege($1,'public."DataRequest"','SELECT')           AS data_request_select,
+            has_table_privilege($1,'public."DataRequest"','INSERT')           AS data_request_insert,
+            has_table_privilege($1,'public."DataRequest"','UPDATE')           AS data_request_update,
+            has_table_privilege($1,'public."DataRequest"','DELETE')           AS data_request_delete,
             COALESCE((SELECT has_schema_privilege($1,'legacy','USAGE')
                       FROM pg_namespace WHERE nspname='legacy'), false)       AS legacy_usage`,
     APP,

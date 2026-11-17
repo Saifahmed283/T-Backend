@@ -1,5 +1,6 @@
 import type { FastifyBaseLogger } from 'fastify'
 import { prisma } from '../../db/prisma.js'
+import { publishRealtime } from '../../realtime/hub.js'
 import { transitionContent } from './content.service.js'
 
 /*
@@ -66,6 +67,13 @@ export async function publishDueContent(
             activityType: 'AUTO_PUBLISHED',
           })
           published += 1
+          // A scheduled publish has no HTTP response to hook into, so announce
+          // it here and every open dashboard updates without a refresh.
+          publishRealtime({
+            action: 'content.auto_published',
+            feeds: ['content', 'counts', 'workflow', 'activity'],
+            workspaceId: item.workspaceId,
+          })
           logger?.info({ contentItemId: item.id, title: item.title }, 'Auto-published scheduled content')
         } catch (error) {
           // The row may have moved on between the select and the transition; log

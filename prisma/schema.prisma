@@ -39,6 +39,9 @@ enum ActivityType {
   MEMBER_RESUMED
   MEMBER_DELETED
   MEMBER_INVITED
+  SUBMISSION_REVIEWED
+  SUBMISSION_APPROVED
+  SUBMISSION_REJECTED
 }
 
 // The eleven publishable collections of the content workspace. One generic
@@ -91,6 +94,8 @@ model User {
   activities    ActivityLog[]
   sessions      Session[]
   passwordResetTokens PasswordResetToken[]
+  reviewedSubmissions Submission[] @relation("SubmissionReviewer")
+  submissionNotes SubmissionNote[]
   failedLoginAttempts Int @default(0)
   lockoutUntil  DateTime?
 }
@@ -199,7 +204,12 @@ model Expert {
   status       ExpertStatus @default(REGISTERED)
   registeredAt DateTime     @default(now())
   vettedAt     DateTime?
+  // Copied from the accepted submission's CV attachment so a profile can be
+  // reviewed without hunting through the inbox.
+  cvUrl        String?
+  cvFilename   String?
   workspace    Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  submissions  Submission[]
   @@index([workspaceId, status])
 }
 
@@ -228,19 +238,71 @@ enum SubmissionStatus {
 // reservations, tender/career interest, document requests). Platform-level, so
 // it is deliberately not workspace-scoped: it is not tenant data.
 model Submission {
-  id        String           @id @default(cuid())
-  kind      SubmissionKind
-  status    SubmissionStatus @default(NEW)
-  email     String?
-  name      String?
-  message   String?
-  source    String?
-  payload   Json?
-  createdAt DateTime         @default(now())
-  updatedAt DateTime         @updatedAt
+  id              String           @id @default(cuid())
+  kind            SubmissionKind
+  status          SubmissionStatus @default(NEW)
+  email           String?
+  name            String?
+  message         String?
+  source          String?
+  payload         Json?
+  // Language the visitor used, so decision emails can reply in the same one.
+  locale          String           @default("en")
+  // Decision audit. `reviewedById` is a plain id on purpose: the actor must
+  // remain readable even if the account is later removed.
+  reviewedAt      DateTime?
+  reviewedById    String?
+  reviewer        User?            @relation("SubmissionReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  decisionNote    String?
+  rejectionReason String?
+  // Set when approval creates or links an Expert record from this submission.
+  expertId        String?
+  expert          Expert?          @relation(fields: [expertId], references: [id], onDelete: SetNull)
+  notes           SubmissionNote[]
+  attachments     SubmissionAttachment[]
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
   @@index([kind, createdAt])
   @@index([email])
   @@index([status, createdAt])
+  @@index([reviewedAt])
+}
+
+// Every review step is recorded, not just the latest status. Notes carry the
+// from/to state so the inbox can show a real decision trail.
+model SubmissionNote {
+  id           String           @id @default(cuid())
+  submissionId String
+  submission   Submission       @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+  authorId     String?
+  author       User?            @relation(fields: [authorId], references: [id], onDelete: SetNull)
+  fromStatus   SubmissionStatus?
+  toStatus     SubmissionStatus?
+  body         String
+  createdAt    DateTime         @default(now())
+  @@index([submissionId, createdAt])
+}
+
+enum SubmissionAttachmentKind {
+  CV
+  DOCUMENT
+}
+
+// Files that belong to a submission. The bytes live in object storage (or the
+// local dev disk adapter); this row is the catalogue and the only source of
+// truth for what the dashboard can show.
+model SubmissionAttachment {
+  id           String                   @id @default(cuid())
+  submissionId String
+  submission   Submission               @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+  kind         SubmissionAttachmentKind @default(DOCUMENT)
+  filename     String
+  storageKey   String                   @unique
+  url          String
+  mimeType     String
+  size         Int
+  createdAt    DateTime                 @default(now())
+  @@index([submissionId, kind, createdAt])
 }
 
 // One generic table for the eleven publishable collections. `title` is the

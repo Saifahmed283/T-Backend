@@ -63,6 +63,8 @@ describe('least-privilege runtime role', () => {
          UNION ALL SELECT has_table_privilege(current_user, 'public."ActivityLog"', 'SELECT')
          UNION ALL SELECT has_table_privilege(current_user, 'public."Session"', 'SELECT')
          UNION ALL SELECT has_table_privilege(current_user, 'public."Submission"', 'SELECT')
+          UNION ALL SELECT has_table_privilege(current_user, 'public."SubmissionNote"', 'SELECT')
+          UNION ALL SELECT has_table_privilege(current_user, 'public."SubmissionAttachment"', 'SELECT')
          UNION ALL SELECT has_table_privilege(current_user, 'public."PasswordResetToken"', 'SELECT')
          UNION ALL SELECT has_table_privilege(current_user, 'public."ContentItem"', 'SELECT')
          UNION ALL SELECT has_table_privilege(current_user, 'public."Asset"', 'SELECT')
@@ -92,23 +94,34 @@ describe('least-privilege runtime role', () => {
     expect(row.token_hash).toBe(false)
   })
 
-  it('may update only the password columns on User', async () => {
+  it('may update only the account columns it actually writes on User', async () => {
     const [row] = await app.$queryRawUnsafe<Record<string, boolean>[]>(
       `SELECT has_column_privilege(current_user, 'public."User"', 'passwordHash', 'UPDATE') AS password,
               has_column_privilege(current_user, 'public."User"', 'updatedAt', 'UPDATE')    AS updated_at,
               has_column_privilege(current_user, 'public."User"', 'email', 'UPDATE')        AS email,
-              has_column_privilege(current_user, 'public."User"', 'name', 'UPDATE')         AS name`,
+              has_column_privilege(current_user, 'public."User"', 'name', 'UPDATE')         AS name,
+              has_column_privilege(current_user, 'public."User"', 'failedLoginAttempts', 'UPDATE') AS failed,
+              has_column_privilege(current_user, 'public."User"', 'lockoutUntil', 'UPDATE') AS lockout,
+              has_table_privilege(current_user, 'public."User"', 'DELETE')                  AS del`,
     )
     expect(row.password).toBe(true)
     expect(row.updated_at).toBe(true)
-    expect(row.email).toBe(false)
-    expect(row.name).toBe(false)
+    expect(row.email).toBe(true)
+    expect(row.name).toBe(true)
+    expect(row.failed).toBe(true)
+    expect(row.lockout).toBe(true)
+    expect(row.del).toBe(false)
   })
 
-  it('cannot write to Expert', async () => {
-    expect(await pgErrorCode(`INSERT INTO "Expert" ("id","workspaceId","name","email","sector","status","registeredAt") VALUES ('x','x','x','x','x','REGISTERED',now())`)).toBe(PG_INSUFFICIENT_PRIVILEGE)
-    expect(await pgErrorCode(`UPDATE "Expert" SET "sector" = 'tampered'`)).toBe(PG_INSUFFICIENT_PRIVILEGE)
-    expect(await pgErrorCode(`DELETE FROM "Expert"`)).toBe(PG_INSUFFICIENT_PRIVILEGE)
+  it('may create or link an Expert on approval but never delete one', async () => {
+    const [row] = await app.$queryRawUnsafe<Record<string, boolean>[]>(
+      `SELECT has_table_privilege(current_user, 'public."Expert"', 'INSERT') AS ins,
+              has_table_privilege(current_user, 'public."Expert"', 'UPDATE') AS upd,
+              has_table_privilege(current_user, 'public."Expert"', 'DELETE') AS del`,
+    )
+    expect(row.ins).toBe(true)
+    expect(row.upd).toBe(true)
+    expect(row.del).toBe(false)
   })
 
   it('cannot write to Assignment', async () => {
@@ -145,14 +158,19 @@ describe('least-privilege runtime role', () => {
     )
     expect(row.role).toBe(true)
     expect(row.user_id).toBe(false)
-    expect(row.member_insert).toBe(false)
+    expect(row.member_insert).toBe(true)
   })
 
-  it('may insert Submissions but never update or delete them', async () => {
-    // The public site creates submissions at runtime, so INSERT must be allowed.
+  it('may fully triage submissions and their notes and attachments', async () => {
     expect(await pgErrorCode(`INSERT INTO "Submission" ("id","kind","status","email","createdAt","updatedAt") VALUES ('priv-check','CONTACT','NEW','a@b.co',now(),now())`)).toBeUndefined()
-    expect(await pgErrorCode(`UPDATE "Submission" SET "status" = 'APPROVED'`)).toBe(PG_INSUFFICIENT_PRIVILEGE)
-    expect(await pgErrorCode(`DELETE FROM "Submission"`)).toBe(PG_INSUFFICIENT_PRIVILEGE)
+    const [row] = await app.$queryRawUnsafe<Record<string, boolean>[]>(
+      `SELECT has_table_privilege(current_user, 'public."Submission"', 'SELECT,INSERT,UPDATE,DELETE') AS submission,
+              has_table_privilege(current_user, 'public."SubmissionNote"', 'SELECT,INSERT')        AS note,
+              has_table_privilege(current_user, 'public."SubmissionAttachment"', 'SELECT,INSERT,DELETE') AS attachment`,
+    )
+    expect(row.submission).toBe(true)
+    expect(row.note).toBe(true)
+    expect(row.attachment).toBe(true)
     // Clean up the row the runtime role is allowed to create (as owner).
     const owner = new PrismaClient({ adapter: new PrismaPg({ connectionString: process.env.DIRECT_URL }) })
     await owner.$executeRawUnsafe(`DELETE FROM "Submission" WHERE "id" = 'priv-check'`)
@@ -198,12 +216,12 @@ describe('least-privilege runtime role', () => {
     // Postgres only warns when granting privileges you do not hold, so this
     // asserts the resulting privileges rather than expecting an error.
     const before = await app.$queryRawUnsafe<{ privileges: boolean }[]>(
-      `SELECT has_table_privilege(current_user, 'public."Expert"', 'INSERT,UPDATE,DELETE') AS privileges
+      `SELECT has_table_privilege(current_user, 'public."Expert"', 'DELETE') AS privileges
        FROM pg_class WHERE oid = 'public."Expert"'::regclass`,
     )
     await pgErrorCode(`GRANT ALL ON "Expert" TO "terramorph_app"`)
     const after = await app.$queryRawUnsafe<{ privileges: boolean }[]>(
-      `SELECT has_table_privilege(current_user, 'public."Expert"', 'INSERT,UPDATE,DELETE') AS privileges
+      `SELECT has_table_privilege(current_user, 'public."Expert"', 'DELETE') AS privileges
        FROM pg_class WHERE oid = 'public."Expert"'::regclass`,
     )
     expect(before[0].privileges).toBe(false)

@@ -5,11 +5,13 @@ import cookie from '@fastify/cookie'
 import cors from '@fastify/cors'
 import helmet from '@fastify/helmet'
 import multipart from '@fastify/multipart'
+import websocket from '@fastify/websocket'
 import { config } from './config/config.js'
 import { HttpError, registerErrorHandler } from './http/errors.js'
 import { registerCsrfProtection } from './http/middleware/csrf.js'
 import { registerRoutes } from './http/routes/index.js'
 import { configureJobQueue } from './lib/job-queue.js'
+import { realtimeHub } from './realtime/hub.js'
 
 export async function buildApp() {
   const app = Fastify({
@@ -62,6 +64,10 @@ export async function buildApp() {
     credentials: true,
   })
   await app.register(cookie, { secret: config.SESSION_SECRET })
+
+  // Live dashboard sockets. Registered before routes so the upgrade handler
+  // can use the parsed session cookie from @fastify/cookie.
+  await app.register(websocket, { options: { maxPayload: 16 * 1024 } })
 
   // Media uploads. The specific multipart parser takes precedence over the
   // catch-all JSON parser below; oversized files are rejected inside the route.
@@ -126,5 +132,6 @@ export async function buildApp() {
   registerErrorHandler(app)
   registerCsrfProtection(app)
   await app.register(async (api) => registerRoutes(api))
+  await realtimeHub.start(app.log)
   return app
 }

@@ -5,6 +5,7 @@ import { fatalLogFields } from './http/errors.js';
 import { closeCache } from './lib/cache.js';
 import { drainJobQueue } from './lib/job-queue.js';
 import { startContentScheduler, type ContentScheduler } from './modules/content/scheduler.js';
+import { closeRealtime } from './realtime/hub.js';
 
 async function main() {
   const app = await buildApp();
@@ -34,6 +35,7 @@ async function main() {
     // Let queued side effects (submission receipts, notices) finish before the
     // process exits; the drain is bounded so a stuck job cannot hang shutdown.
     await drainJobQueue();
+    await closeRealtime();
     await app.close();
     await closeCache();
     await prisma.$disconnect();

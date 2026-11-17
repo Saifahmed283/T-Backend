@@ -17,6 +17,12 @@ export const submissionKindSchema = z.enum(submissionKinds, 'Choose a valid requ
 
 export type SubmissionKind = z.infer<typeof submissionKindSchema>
 
+export const submissionStatuses = ['NEW', 'IN_REVIEW', 'APPROVED', 'REJECTED', 'ARCHIVED'] as const
+
+export const submissionStatusSchema = z.enum(submissionStatuses, 'Choose a valid status')
+
+export type SubmissionStatus = z.infer<typeof submissionStatusSchema>
+
 export const createSubmissionSchema = z
   .object({
     kind: submissionKindSchema,
@@ -61,6 +67,26 @@ export const createSubmissionSchema = z
 
 export const listSubmissionsSchema = z.object({
   kind: submissionKindSchema.optional(),
+  status: submissionStatusSchema.optional(),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(20),
 })
+
+/* A decision always needs an explanation. Review and approval carry a note;
+   rejection carries a reason. The service repeats these guards so a caller can
+   never bypass them by skipping HTTP validation. */
+export const decideSubmissionSchema = z
+  .object({
+    status: submissionStatusSchema,
+    note: z.string().trim().max(2_000).optional(),
+    reason: z.string().trim().max(2_000).optional(),
+  })
+  .strict()
+  .superRefine((data, ctx) => {
+    if ((data.status === 'IN_REVIEW' || data.status === 'APPROVED') && (!data.note || data.note.length < 3)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['note'], message: 'A review note of at least 3 characters is required' })
+    }
+    if (data.status === 'REJECTED' && (!data.reason || data.reason.length < 3)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['reason'], message: 'A rejection reason of at least 3 characters is required' })
+    }
+  })

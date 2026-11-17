@@ -95,10 +95,12 @@ const schema = z.object({
   // Optional distinct password for the non-admin seed accounts. When omitted
   // they fall back to SEED_ADMIN_PASSWORD (dev convenience only).
   SEED_LEAD_PASSWORD: z.string().min(12).optional(),
-  // Object storage for the media library. S3-compatible: leave STORAGE_DRIVER
-  // unset to keep uploads disabled (the UI shows an honest banner) until real
-  // credentials are supplied. Any S3-compatible endpoint works.
-  STORAGE_DRIVER: z.enum(['s3']).optional(),
+  // Object storage for uploaded files. `local` writes to the dev disk adapter
+  // (never allowed in production); `s3` uses any S3-compatible endpoint. Leave
+  // unset for local/dev to get the disk adapter, or set it explicitly to `s3`.
+  STORAGE_DRIVER: z.enum(['local', 's3']).optional(),
+  // Root folder for the local adapter. Relative paths resolve from cwd.
+  LOCAL_STORAGE_DIR: z.string().min(1).default('.data/uploads'),
   S3_ENDPOINT: z.string().url().optional(),
   S3_BUCKET: z.string().min(1).optional(),
   S3_REGION: z.string().default('auto'),
@@ -123,6 +125,13 @@ if (parsed.NODE_ENV === 'production' && parsed.SESSION_SECRET.startsWith('change
 // silently drop mail in production.
 if (parsed.NODE_ENV === 'production' && parsed.EMAIL_ENABLED && parsed.EMAIL_PROVIDER === 'memory') {
   throw new Error('EMAIL_PROVIDER=memory is not available in production')
+}
+
+// The disk adapter is a development convenience. A production deployment must
+// use S3-compatible storage so files survive restarts and are shared by every
+// instance.
+if (parsed.NODE_ENV === 'production' && parsed.STORAGE_DRIVER === 'local') {
+  throw new Error('STORAGE_DRIVER=local is not available in production; use STORAGE_DRIVER=s3')
 }
 
 const isProduction = parsed.NODE_ENV === 'production'
@@ -161,14 +170,17 @@ export const config = {
   PASSWORD_RESET_TTL_MS: parsed.PASSWORD_RESET_TTL_MINUTES * 60 * 1000,
   isProduction,
   isTest,
-  // Uploads are only possible when every credential is present.
-  STORAGE_ENABLED: Boolean(
-    parsed.STORAGE_DRIVER === 's3' &&
+  // Local by default in dev/test, S3 in production. Both adapters need to be
+  // explicitly usable before the upload route is exposed.
+  STORAGE_DRIVER: parsed.STORAGE_DRIVER ?? (isProduction ? 's3' : 'local'),
+  STORAGE_ENABLED:
+    (parsed.STORAGE_DRIVER ?? (isProduction ? 's3' : 'local')) === 'local' ||
+    Boolean(
       parsed.S3_ENDPOINT &&
-      parsed.S3_BUCKET &&
-      parsed.S3_ACCESS_KEY_ID &&
-      parsed.S3_SECRET_ACCESS_KEY,
-  ),
+        parsed.S3_BUCKET &&
+        parsed.S3_ACCESS_KEY_ID &&
+        parsed.S3_SECRET_ACCESS_KEY,
+    ),
 };
 
 /**

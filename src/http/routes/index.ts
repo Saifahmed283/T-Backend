@@ -8,6 +8,7 @@ import { registerDataRequestRoutes } from './data-requests.routes.js'
 import { registerMarketingConsentRoutes } from './marketing-consent.routes.js'
 import { registerMemberRoutes } from './members.routes.js'
 import { registerPublicRoutes } from './public.routes.js'
+import { registerRealtime } from './realtime.routes.js'
 import { registerSettingsRoutes } from './settings.routes.js'
 import { registerSubmissionRoutes } from './submissions.routes.js'
 import { registerTermsAcceptanceRoutes } from './terms-acceptance.routes.js'
@@ -15,6 +16,10 @@ import { registerMorpheRoutes } from '../../modules/morphe/routes.js'
 import { registerMorpheAiRoutes } from '../../modules/morphe/morphe-ai-routes.js'
 
 export async function registerRoutes(app: FastifyInstance) {
+  // Must come before the other routes: it owns the onResponse hook that turns
+  // every successful write into a realtime event.
+  await registerRealtime(app)
+
   // Root landing page: tells callers the backend is healthy and points them at
   // the real API surface under /api/v1. Overrides the global helmet CSP so the
   // page's inline styles can render; inline scripts are intentionally omitted.
