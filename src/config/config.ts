@@ -137,9 +137,30 @@ if (parsed.NODE_ENV === 'production' && parsed.STORAGE_DRIVER === 'local') {
 const isProduction = parsed.NODE_ENV === 'production'
 const isTest = parsed.NODE_ENV === 'test'
 
-const corsOrigins = parsed.FRONTEND_ORIGIN.split(',')
+const declaredOrigins = parsed.FRONTEND_ORIGIN.split(',')
   .map((origin) => origin.trim())
   .filter(Boolean)
+
+// In development the same app is reachable at localhost, 127.0.0.1 and [::1].
+// Accept all three aliases for the configured port so the CSRF and CORS checks
+// do not reject a same-machine request just because the browser picked a
+// different loopback spelling. Production keeps only the declared origins.
+const loopbackAliases = isProduction
+  ? []
+  : declaredOrigins.flatMap((origin) => {
+      try {
+        const url = new URL(origin)
+        if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) return []
+        const port = url.port ? `:${url.port}` : ''
+        return ['localhost', '127.0.0.1', '[::1]'].map(
+          (host) => `${url.protocol}//${host}${port}`,
+        )
+      } catch {
+        return []
+      }
+    })
+
+const corsOrigins = [...new Set([...declaredOrigins, ...loopbackAliases])]
 
 export const config = {
   ...parsed,

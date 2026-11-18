@@ -7,6 +7,16 @@ import { z } from 'zod'
 const urlField = (label: string) =>
   z.string().url(`${label} must be a valid URL, for example https://example.com`).optional().or(z.literal(''))
 
+/** A destination can be an internal route (/about/team) or a full http(s) URL. */
+const linkField = (label: string) =>
+  z
+    .string()
+    .refine(
+      (value) =>
+        value === '' || value.startsWith('/') || /^https?:\/\//i.test(value),
+      `${label} must be an internal path starting with / or a full http(s) URL`,
+    )
+
 export const socialLinksSchema = z.object({
   linkedin: urlField('LinkedIn URL'),
   twitter: urlField('X URL'),
@@ -56,6 +66,13 @@ export const announcementSchema = z.object({
   type: z.enum(['info', 'warning', 'success'], 'Choose info, warning, or success').optional(),
 })
 
+export const whoWeAreSchema = z.object({
+  philosophyUrl: linkField('Philosophy link'),
+  partnershipsUrl: linkField('Partnerships link'),
+  peopleUrl: linkField('People link'),
+  clientsUrl: linkField('Clients link'),
+})
+
 export const siteSettingsSchema = z.object({
   contact: contactSchema.optional(),
   legal: legalSchema.optional(),
@@ -63,6 +80,7 @@ export const siteSettingsSchema = z.object({
   seo: seoSchema.optional(),
   hero: heroSchema.optional(),
   announcement: announcementSchema.optional(),
+  whoWeAre: whoWeAreSchema.optional(),
   navigation: z.array(z.object({
     label: z.string(),
     url: z.string(),
@@ -79,6 +97,7 @@ export const siteSettingsDefaults: SiteSettings = {
   seo: { defaultTitle: '', defaultDescription: '', defaultImage: '', twitterHandle: '' },
   hero: { headline: '', subheadline: '', ctaText: '', ctaUrl: '', backgroundImage: '' },
   announcement: { enabled: false, message: '', messageAr: '', linkText: '', linkUrl: '', type: 'info' },
+  whoWeAre: { philosophyUrl: '', partnershipsUrl: '', peopleUrl: '', clientsUrl: '' },
   navigation: [],
 }
 
@@ -92,5 +111,6 @@ export function mergeWithDefaults(data: Partial<SiteSettings>): SiteSettings {
     seo: { ...siteSettingsDefaults.seo, ...data.seo },
     hero: { ...siteSettingsDefaults.hero, ...data.hero },
     announcement: { ...siteSettingsDefaults.announcement, ...data.announcement },
+    whoWeAre: { ...siteSettingsDefaults.whoWeAre, ...data.whoWeAre },
   })
 }

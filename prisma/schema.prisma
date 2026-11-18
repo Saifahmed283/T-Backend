@@ -44,7 +44,7 @@ enum ActivityType {
   SUBMISSION_REJECTED
 }
 
-// The eleven publishable collections of the content workspace. One generic
+// The publishable collections of the content workspace. One generic
 // ContentItem table serves all of them: `kind` partitions the workspace and
 // `data` holds the schema-driven field values.
 enum ContentKind {
@@ -59,6 +59,10 @@ enum ContentKind {
   INITIATIVE
   AUDIENCE
   STAGE
+  TEAM
+  TESTIMONIAL
+  AWARD
+  CLIENT
 }
 
 // Server-enforced editorial workflow. DRAFT -> REVIEW -> APPROVED -> PUBLISHED

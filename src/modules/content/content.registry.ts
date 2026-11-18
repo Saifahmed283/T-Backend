@@ -1,7 +1,7 @@
 // Content schemas describe the fields an editor renders, not website content or
 // sample records. The frontend ships an identical copy at
-// src/pages/workspace/content-model.ts; keep the two in step.
-export type FieldType = 'text' | 'textarea' | 'url' | 'date' | 'number'
+// src/pages/dashboard/content-model.ts; keep the two in step.
+export type FieldType = 'text' | 'textarea' | 'url' | 'date' | 'number' | 'image'
 
 export type FieldDefinition = {
   key: string
@@ -10,6 +10,8 @@ export type FieldDefinition = {
   required?: boolean
   localized?: boolean
   hint?: string
+  // Allowed values for a controlled vocabulary (rendered as a select).
+  options?: string[]
   // Internal fields are editable in the workspace but stripped from the public
   // API responses (e.g. value bands that are for procurement teams only).
   internal?: boolean
@@ -159,6 +161,8 @@ export const collections: Collection[] = [
       { key: 'sectors', label: 'Sectors' },
       { key: 'languages', label: 'Languages' },
       text('capabilities', 'Capability statement'),
+      { key: 'photo', label: 'Photo', type: 'image', hint: 'Choose an image from the media library.' },
+      { key: 'photoAlt', label: 'Photo alt text' },
     ],
   },
   {
@@ -205,6 +209,65 @@ export const collections: Collection[] = [
       { key: 'booking', label: 'Booking link', type: 'url' },
     ],
   },
+  {
+    id: 'team',
+    name: 'Team & founders',
+    singular: 'Person',
+    description: 'Named founder, core team and associates shown on the About pages',
+    group: 'About',
+    fields: [
+      { ...title, label: 'Name' },
+      { key: 'role', label: 'Role', localized: true, required: true },
+      text('focus', 'Focus', true),
+      { key: 'photo', label: 'Photo', type: 'image', hint: 'Choose an image from the media library.' },
+      { key: 'photoAlt', label: 'Photo alt text' },
+      {
+        key: 'group',
+        label: 'Group',
+        required: true,
+        options: ['founder', 'team', 'associate'],
+        hint: 'Founder and team appear on /about/team; associates appear on /about/associates.',
+      },
+      { key: 'order', label: 'Order', type: 'number' },
+    ],
+  },
+  {
+    id: 'testimonials',
+    name: 'Testimonials',
+    singular: 'Testimonial',
+    description: 'Client feedback shown on the About section of the homepage',
+    group: 'About',
+    fields: [
+      { ...title, label: 'Attribution', localized: true, required: true },
+      { ...text('quote', 'Quote', true), required: true },
+      { key: 'order', label: 'Order', type: 'number' },
+    ],
+  },
+  {
+    id: 'awards',
+    name: 'Awards & certifications',
+    singular: 'Award',
+    description: 'Recognition shown on the About section of the homepage',
+    group: 'About',
+    fields: [
+      title,
+      { key: 'description', label: 'Description', type: 'textarea', localized: true },
+      { key: 'year', label: 'Year' },
+      { key: 'order', label: 'Order', type: 'number' },
+    ],
+  },
+  {
+    id: 'clients',
+    name: 'Clients',
+    singular: 'Client',
+    description: 'Client types and references shown on the About pages',
+    group: 'About',
+    fields: [
+      { ...title, label: 'Client' },
+      { key: 'description', label: 'Description', type: 'textarea', localized: true },
+      { key: 'order', label: 'Order', type: 'number' },
+    ],
+  },
 ]
 
 export const collectionIds = collections.map((collection) => collection.id)
@@ -230,6 +293,10 @@ export const kindByCollectionId: Record<string, string> = {
   vacancies: 'VACANCY',
   initiatives: 'INITIATIVE',
   audiences: 'AUDIENCE',
+  team: 'TEAM',
+  testimonials: 'TESTIMONIAL',
+  awards: 'AWARD',
+  clients: 'CLIENT',
 }
 
 export const collectionIdByKind: Record<string, string> = Object.fromEntries(
