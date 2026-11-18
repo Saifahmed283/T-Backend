@@ -15,6 +15,13 @@ process.env.DIRECT_URL = testUrl.toString()
 
 process.env.NODE_ENV = 'test'
 process.env.SESSION_SECRET = 'test-session-secret-that-is-long-enough-0000'
+// A developer's .env may pin a realistic per-IP ceiling. The suite issues far
+// more requests than one browser would, from a single address, so a copied
+// limit would turn ordinary assertions into 429s. Absence of a limit here does
+// not weaken the suite: the login lockout test exercises the account lock, and
+// the per-route limits are registered explicitly.
+process.env.RATE_LIMIT_MAX = '1000000'
+process.env.LOGIN_RATE_LIMIT_MAX = '1000000'
 process.env.SEED_ADMIN_PASSWORD = 'Test-Admin-Password-123'
 process.env.SEED_ADMIN_EMAIL = 'admin@test.local'
 // CORS is irrelevant to inject()-based tests, but reset links are built from it.

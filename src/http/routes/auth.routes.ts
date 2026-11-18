@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify'
 import { config } from '../../config/config.js'
 import { changePassword, destroySession, loginWithPassword } from '../../modules/auth/auth.service.js'
 import { requestPasswordReset, resetPassword } from '../../modules/auth/password-reset.service.js'
-import { SESSION_COOKIE, clearSessionCookie, setSessionCookie } from '../helpers/session-cookie.js'
+import { clearSessionCookie, sessionToken, setSessionCookie } from '../helpers/session-cookie.js'
 import { principalOf, requireAuth } from '../middleware/requireAuth.js'
 import { changePasswordSchema, forgotPasswordSchema, loginSchema, resetPasswordSchema } from '../schemas/auth.schemas.js'
 
@@ -12,7 +12,7 @@ export async function registerAuthRoutes(app: FastifyInstance) {
   app.post('/api/v1/auth/login', { config: { rateLimit: { max: config.LOGIN_RATE_LIMIT_MAX, timeWindow: '15 minutes' } } }, async (request, reply) => {
     const { email, password } = loginSchema.parse(request.body)
     const principal = await loginWithPassword(email, password)
-    setSessionCookie(reply, principal.token, principal.expiresAt)
+    setSessionCookie(request, reply, principal.token, principal.expiresAt)
     return reply.send({
       user: principal.user,
       workspace: principal.workspace,
@@ -22,9 +22,9 @@ export async function registerAuthRoutes(app: FastifyInstance) {
   })
 
   app.post('/api/v1/auth/logout', async (request, reply) => {
-    const token = request.cookies[SESSION_COOKIE]
+    const token = sessionToken(request)
     if (token) await destroySession(token)
-    clearSessionCookie(reply)
+    clearSessionCookie(request, reply)
     return reply.status(204).send()
   })
 
@@ -41,7 +41,7 @@ export async function registerAuthRoutes(app: FastifyInstance) {
     const principal = principalOf(request)
     const body = changePasswordSchema.parse(request.body)
     await changePassword(principal.userId, body.currentPassword, body.newPassword)
-    clearSessionCookie(reply)
+    clearSessionCookie(request, reply)
     return reply.status(204).send()
   })
 

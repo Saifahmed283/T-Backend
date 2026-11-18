@@ -19,6 +19,10 @@ export async function registerRealtime(app: FastifyInstance): Promise<void> {
     '/api/v1/realtime',
     {
       websocket: true,
+      // The socket is authenticated and stateful, and a busy session reconnects
+      // through this route. Letting the general HTTP bucket reject the upgrade
+      // silently kills live updates for the rest of the window.
+      config: { rateLimit: false },
       preValidation: async (request: FastifyRequest) => {
         await requireAuth(request)
 

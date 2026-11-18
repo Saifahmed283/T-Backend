@@ -141,24 +141,24 @@ const declaredOrigins = parsed.FRONTEND_ORIGIN.split(',')
   .map((origin) => origin.trim())
   .filter(Boolean)
 
-// In development the same app is reachable at localhost, 127.0.0.1 and [::1].
-// Accept all three aliases for the configured port so the CSRF and CORS checks
-// do not reject a same-machine request just because the browser picked a
-// different loopback spelling. Production keeps only the declared origins.
-const loopbackAliases = isProduction
-  ? []
-  : declaredOrigins.flatMap((origin) => {
-      try {
-        const url = new URL(origin)
-        if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) return []
-        const port = url.port ? `:${url.port}` : ''
-        return ['localhost', '127.0.0.1', '[::1]'].map(
-          (host) => `${url.protocol}//${host}${port}`,
-        )
-      } catch {
-        return []
-      }
-    })
+// The same app is reachable at localhost, 127.0.0.1 and [::1]. When one of the
+// declared origins is itself a loopback address, accept all three spellings for
+// that port so the CSRF and CORS checks do not reject a same-machine request
+// just because the browser picked a different loopback name. A deployment that
+// declares only public origins is unaffected, even with NODE_ENV=production —
+// which is exactly how this app is run locally against the production build.
+const loopbackAliases = declaredOrigins.flatMap((origin) => {
+  try {
+    const url = new URL(origin)
+    if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) return []
+    const port = url.port ? `:${url.port}` : ''
+    return ['localhost', '127.0.0.1', '[::1]'].map(
+      (host) => `${url.protocol}//${host}${port}`,
+    )
+  } catch {
+    return []
+  }
+})
 
 const corsOrigins = [...new Set([...declaredOrigins, ...loopbackAliases])]
 
@@ -169,7 +169,11 @@ export const config = {
   CORS_ORIGINS: corsOrigins,
   COOKIE_SAMESITE: parsed.COOKIE_SAMESITE ?? (isProduction ? 'none' : 'lax'),
   TRUST_PROXY: parsed.TRUST_PROXY ?? isProduction,
-  RATE_LIMIT_MAX: parsed.RATE_LIMIT_MAX ?? (isTest ? 1_000_000 : 100),
+  // A signed-in dashboard re-reads several feeds after every live event, so a
+  // per-IP ceiling of 100/15 min ran out during ordinary editing and turned
+  // saves into 429s. Keep a real ceiling (and the tighter per-route limits on
+  // login, submissions and public forms) but leave room for normal use.
+  RATE_LIMIT_MAX: parsed.RATE_LIMIT_MAX ?? (isTest ? 1_000_000 : 1_000),
   LOGIN_RATE_LIMIT_MAX: parsed.LOGIN_RATE_LIMIT_MAX ?? (isTest ? 1_000_000 : 10),
   SCHEDULER_ENABLED: parsed.SCHEDULER_ENABLED ?? !isTest,
   SCHEDULER_INTERVAL_MS: parsed.SCHEDULER_INTERVAL_MS,

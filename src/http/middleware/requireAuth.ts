@@ -2,7 +2,7 @@ import type { FastifyRequest } from 'fastify'
 import { AppError } from '../../modules/errors.js'
 import { resolveSession } from '../../modules/auth/auth.service.js'
 import type { Principal } from '../../modules/auth/types.js'
-import { SESSION_COOKIE } from '../helpers/session-cookie.js'
+import { sessionToken } from '../helpers/session-cookie.js'
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -11,7 +11,7 @@ declare module 'fastify' {
 }
 
 export async function requireAuth(request: FastifyRequest): Promise<void> {
-  const token = request.cookies[SESSION_COOKIE]
+  const token = sessionToken(request)
   if (!token) throw new AppError(401, 'Authentication required', 'UNAUTHENTICATED')
   const principal = await resolveSession(token)
   if (!principal) throw new AppError(401, 'Session is invalid or has expired', 'UNAUTHENTICATED')
