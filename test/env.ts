@@ -29,3 +29,8 @@ process.env.ADMIN_NOTIFICATION_EMAIL = 'ops@test.local'
 // submitter receipt only, so clear them to keep the outbox deterministic.
 delete process.env.NOTIFICATION_CATCHALL_EMAIL
 delete process.env.NOTIFICATION_URGENT_EMAIL
+// A local .env may also point STORAGE_DRIVER at a real S3/R2 bucket for manual
+// testing. The suite must stay hermetic: force the disk adapter so attachment
+// uploads never depend on network access or a live bucket. Production keeps its
+// own STORAGE_DRIVER value; this override runs only in the test setup file.
+process.env.STORAGE_DRIVER = 'local'

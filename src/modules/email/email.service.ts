@@ -1,5 +1,6 @@
 import { config, emailReplyToFor, emailSenderFor } from '../../config/config.js'
 import nodemailer from 'nodemailer'
+import type { Transporter } from 'nodemailer'
 
 /** The small slice of Fastify's logger the mailer needs. */
 export type EmailLogger = {
@@ -38,9 +39,9 @@ export function clearEmailOutbox(): void {
 }
 
 /** Lazily created SMTP transporter; reused across sends for connection pooling. */
-let smtpTransport: nodemailer.Transporter | undefined
+let smtpTransport: Transporter | undefined
 
-function getSmtpTransport(): nodemailer.Transporter | undefined {
+function getSmtpTransport(): Transporter | undefined {
   if (smtpTransport) return smtpTransport
   if (!config.SMTP_HOST || !config.SMTP_USER || !config.SMTP_PASS) return undefined
   smtpTransport = nodemailer.createTransport({
