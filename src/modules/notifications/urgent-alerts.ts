@@ -1,4 +1,4 @@
-import { config, emailReplyToFor, emailSenderFor } from '../../config/config.js'
+import { config } from '../../config/config.js'
 import { sendEmail, type EmailLogger } from '../email/email.service.js'
 
 /**

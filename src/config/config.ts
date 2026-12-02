@@ -242,7 +242,7 @@ export function emailSenderFor(kind: string): string {
  * Returns the Reply-To address for a given email kind, falling back to
  * EMAIL_REPLY_TO then EMAIL_FROM.
  */
-export function emailReplyToFor(kind: string): string | undefined {
+export function emailReplyToFor(_kind: string): string | undefined {
   return parsed.EMAIL_REPLY_TO ?? parsed.EMAIL_FROM;
 }
 

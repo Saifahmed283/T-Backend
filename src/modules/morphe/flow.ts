@@ -114,8 +114,8 @@ export class FlowEngine {
     // Naive name extraction: look for common patterns, otherwise take a short
     // leading segment before email/phone/comma when it looks like a name.
     const namePatterns = [
-      /(?:\bmy name is\b|\bi am\b|\bi'm\b|\bname\s*[:\-]?\s*)([A-Za-z\u0600-\u06FF][A-Za-z\u0600-\u06FF\s'.-]{1,40})/i,
-      /(?:\bاسمي\b|\bانا\b|\bأنا\b)\s*[:\-]?\s*([\p{L}\s'.-]{2,40})/iu,
+      /(?:\bmy name is\b|\bi am\b|\bi'm\b|\bname\s*[:-]?\s*)([A-Za-z\u0600-\u06FF][A-Za-z\u0600-\u06FF\s'.-]{1,40})/i,
+      /(?:\bاسمي\b|\bانا\b|\bأنا\b)\s*[:-]?\s*([\p{L}\s'.-]{2,40})/iu,
     ];
     for (const re of namePatterns) {
       const m = re.exec(text);
