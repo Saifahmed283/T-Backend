@@ -12,6 +12,7 @@ const passwordComplexity = z
 export const loginSchema = z.object({
   email: z.string().email('Enter a valid email address').max(254, 'Email is too long'),
   password: z.string().min(1, 'Password is required').max(200, 'Password is too long'),
+  cfTurnstileResponse: z.string().max(2048).optional(),
 })
 
 export const changePasswordSchema = z.object({
@@ -21,9 +22,11 @@ export const changePasswordSchema = z.object({
 
 export const forgotPasswordSchema = z.object({
   email: z.string().trim().toLowerCase().email('Enter a valid email address').max(254, 'Email is too long'),
+  cfTurnstileResponse: z.string().max(2048).optional(),
 })
 
 export const resetPasswordSchema = z.object({
   token: z.string().min(1, 'Reset token is required').max(200, 'Reset token is too long'),
   newPassword: passwordComplexity,
+  cfTurnstileResponse: z.string().max(2048).optional(),
 })

@@ -4,13 +4,31 @@ import { changePassword, destroySession, loginWithPassword } from '../../modules
 import { requestPasswordReset, resetPassword } from '../../modules/auth/password-reset.service.js'
 import { clearSessionCookie, sessionToken, setSessionCookie } from '../helpers/session-cookie.js'
 import { principalOf, requireAuth } from '../middleware/requireAuth.js'
+import { verifyTurnstileToken, validateTurnstileResult, getClientIp } from '../../lib/turnstile.js'
 import { changePasswordSchema, forgotPasswordSchema, loginSchema, resetPasswordSchema } from '../schemas/auth.schemas.js'
 
 export async function registerAuthRoutes(app: FastifyInstance) {
   // A tight, login-specific ceiling on top of the global limiter so credential
   // stuffing from a single IP cannot consume the shared bucket.
   app.post('/api/v1/auth/login', { config: { rateLimit: { max: config.LOGIN_RATE_LIMIT_MAX, timeWindow: '15 minutes' } } }, async (request, reply) => {
-    const { email, password } = loginSchema.parse(request.body)
+    const body = loginSchema.parse(request.body)
+    const { email, password, cfTurnstileResponse } = body as { email: string; password: string; cfTurnstileResponse?: string }
+
+    // Verify Turnstile token
+    if (!config.isTest) {
+      const clientIp = getClientIp(request)
+      let result
+      try {
+        result = await verifyTurnstileToken(cfTurnstileResponse ?? '', clientIp, 'login')
+      } catch {
+        return reply.status(403).send({ error: { code: 'TURNSTILE_ERROR', message: 'Turnstile verification failed' } })
+      }
+      const allowedHostnames = new Set(config.TURNSTILE_HOSTNAMES)
+      if (!validateTurnstileResult(result, 'login', allowedHostnames)) {
+        return reply.status(403).send({ error: { code: 'TURNSTILE_INVALID', message: 'Invalid Turnstile token' } })
+      }
+    }
+
     const principal = await loginWithPassword(email, password)
     setSessionCookie(request, reply, principal.token, principal.expiresAt)
     return reply.send({
@@ -51,7 +69,24 @@ export async function registerAuthRoutes(app: FastifyInstance) {
     '/api/v1/auth/password/forgot',
     { config: { rateLimit: { max: config.LOGIN_RATE_LIMIT_MAX, timeWindow: '15 minutes' } } },
     async (request, reply) => {
-      const { email } = forgotPasswordSchema.parse(request.body)
+      const body = forgotPasswordSchema.parse(request.body)
+      const { email, cfTurnstileResponse } = body as { email: string; cfTurnstileResponse?: string }
+
+      // Verify Turnstile token
+      if (!config.isTest) {
+        const clientIp = getClientIp(request)
+        let result
+        try {
+          result = await verifyTurnstileToken(cfTurnstileResponse ?? '', clientIp, 'forgot_password')
+        } catch {
+          return reply.status(403).send({ error: { code: 'TURNSTILE_ERROR', message: 'Turnstile verification failed' } })
+        }
+        const allowedHostnames = new Set(config.TURNSTILE_HOSTNAMES)
+        if (!validateTurnstileResult(result, 'forgot_password', allowedHostnames)) {
+          return reply.status(403).send({ error: { code: 'TURNSTILE_INVALID', message: 'Invalid Turnstile token' } })
+        }
+      }
+
       await requestPasswordReset(email, request.log)
       return reply.status(202).send({ ok: true })
     },
@@ -61,7 +96,24 @@ export async function registerAuthRoutes(app: FastifyInstance) {
     '/api/v1/auth/password/reset',
     { config: { rateLimit: { max: config.LOGIN_RATE_LIMIT_MAX, timeWindow: '15 minutes' } } },
     async (request, reply) => {
-      const { token, newPassword } = resetPasswordSchema.parse(request.body)
+      const body = resetPasswordSchema.parse(request.body)
+      const { token, newPassword, cfTurnstileResponse } = body as { token: string; newPassword: string; cfTurnstileResponse?: string }
+
+      // Verify Turnstile token
+      if (!config.isTest) {
+        const clientIp = getClientIp(request)
+        let result
+        try {
+          result = await verifyTurnstileToken(cfTurnstileResponse ?? '', clientIp, 'reset_password')
+        } catch {
+          return reply.status(403).send({ error: { code: 'TURNSTILE_ERROR', message: 'Turnstile verification failed' } })
+        }
+        const allowedHostnames = new Set(config.TURNSTILE_HOSTNAMES)
+        if (!validateTurnstileResult(result, 'reset_password', allowedHostnames)) {
+          return reply.status(403).send({ error: { code: 'TURNSTILE_INVALID', message: 'Invalid Turnstile token' } })
+        }
+      }
+
       await resetPassword(token, newPassword, request.log)
       return reply.send({ ok: true })
     },

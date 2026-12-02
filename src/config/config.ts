@@ -99,6 +99,12 @@ const schema = z.object({
   // (never allowed in production); `s3` uses any S3-compatible endpoint. Leave
   // unset for local/dev to get the disk adapter, or set it explicitly to `s3`.
   STORAGE_DRIVER: z.enum(['local', 's3']).optional(),
+  // Cloudflare Turnstile bot protection. Required for production.
+  TURNSTILE_SECRET: z.string().min(1).optional(),
+  TURNSTILE_SITEKEY: z.string().min(1).optional(),
+  // Comma-separated list of allowed frontend hostnames for Turnstile validation.
+  // Must not include localhost/127.0.0.1 in production.
+  TURNSTILE_HOSTNAMES: z.string().optional(),
   // Root folder for the local adapter. Relative paths resolve from cwd.
   LOCAL_STORAGE_DIR: z.string().min(1).default('.data/uploads'),
   S3_ENDPOINT: z.string().url().optional(),
@@ -206,6 +212,11 @@ export const config = {
         parsed.S3_ACCESS_KEY_ID &&
         parsed.S3_SECRET_ACCESS_KEY,
     ),
+  TURNSTILE_SECRET: parsed.TURNSTILE_SECRET,
+  TURNSTILE_SITEKEY: parsed.TURNSTILE_SITEKEY,
+  TURNSTILE_HOSTNAMES: parsed.TURNSTILE_HOSTNAMES
+    ? parsed.TURNSTILE_HOSTNAMES.split(',').map((h) => h.trim()).filter(Boolean)
+    : [],
 };
 
 /**

@@ -1,9 +1,11 @@
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
+import { config } from '../../config/config.js'
 import { enqueueJob } from '../../lib/job-queue.js'
 import { readObject } from '../../modules/assets/storage.js'
 import { notifySubmissionCreated } from '../../modules/notifications/submission-notifications.js'
 import { notifySubmissionDecision } from '../../modules/notifications/submission-decision-notifications.js'
+import { verifyTurnstileToken, validateTurnstileResult, getClientIp } from '../../lib/turnstile.js'
 import {
   addSubmissionAttachment,
   createSubmission,
@@ -41,17 +43,34 @@ export async function registerSubmissionRoutes(app: FastifyInstance) {
     },
     async (request, reply) => {
       const body = createSubmissionSchema.parse(request.body)
-      const created = await createSubmission(body)
+      const { cfTurnstileResponse, ...submissionData } = body as { cfTurnstileResponse?: string } & typeof body
+
+      // Verify Turnstile token
+      if (!config.isTest) {
+        const clientIp = getClientIp(request)
+        let result
+        try {
+          result = await verifyTurnstileToken(cfTurnstileResponse ?? '', clientIp, 'contact')
+        } catch {
+          return reply.status(403).send({ error: { code: 'TURNSTILE_ERROR', message: 'Turnstile verification failed' } })
+        }
+        const allowedHostnames = new Set(config.TURNSTILE_HOSTNAMES)
+        if (!validateTurnstileResult(result, 'contact', allowedHostnames)) {
+          return reply.status(403).send({ error: { code: 'TURNSTILE_INVALID', message: 'Invalid Turnstile token' } })
+        }
+      }
+
+      const created = await createSubmission(submissionData)
       await enqueueJob('submission.notifications', () =>
         notifySubmissionCreated(
           {
             ...created,
-            email: body.email ?? null,
-            name: body.name ?? null,
-            message: body.message ?? null,
-            source: body.source ?? null,
-            payload: body.payload ?? null,
-            locale: body.locale,
+            email: submissionData.email ?? null,
+            name: submissionData.name ?? null,
+            message: submissionData.message ?? null,
+            source: submissionData.source ?? null,
+            payload: submissionData.payload ?? null,
+            locale: submissionData.locale,
           },
           request.log,
         ),

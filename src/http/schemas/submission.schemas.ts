@@ -34,6 +34,7 @@ export const createSubmissionSchema = z
     // Preferred language of the submitter, used for the receipt email. Defaults
     // to English when absent or unrecognized.
     locale: z.enum(['en', 'ar']).default('en'),
+    cfTurnstileResponse: z.string().max(2048).optional(),
   })
   .strict()
   .superRefine((data, ctx) => {
