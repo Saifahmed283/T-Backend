@@ -2,3 +2,9 @@ allowBuilds:
   '@prisma/engines@7.10.1': true
   esbuild@0.28.2: true
   prisma@7.10.1: true
+minimumReleaseAgeExclude:
+  - nodemailer@10.6.3
+  - '@fastify/busboy@3.2.7'
+overrides:
+  '@fastify/busboy@^3.0.0': 3.2.7
+  mysql2@^3.0.0: 3.26.0
