@@ -202,9 +202,16 @@ export async function listContent(input: ContentListInput) {
   }
 }
 
-export async function getContent(workspaceId: string, id: string) {
+export async function getContent(workspaceId: string, id: string, collectionId?: string) {
   const item = await prisma.contentItem.findFirst({
-    where: { id, workspaceId },
+    where: {
+      id,
+      workspaceId,
+      // The URL names a collection; the row carries a kind. When both are
+      // supplied they must agree, otherwise `/content/cases/<assignment-id>`
+      // would resolve a record from another collection.
+      ...(collectionId ? { kind: toKind(collectionId) as never } : {}),
+    },
     select: {
       ...contentSelect,
       activities: {
@@ -282,6 +289,7 @@ export async function createContent(input: CreateContentInput) {
 export type UpdateContentInput = {
   workspaceId: string
   id: string
+  collectionId?: string
   userId: string
   data?: unknown
   seo?: unknown
@@ -293,7 +301,13 @@ export type UpdateContentInput = {
 }
 
 export async function updateContent(input: UpdateContentInput) {
-  const existing = await prisma.contentItem.findFirst({ where: { id: input.id, workspaceId: input.workspaceId } })
+  const existing = await prisma.contentItem.findFirst({
+    where: {
+      id: input.id,
+      workspaceId: input.workspaceId,
+      ...(input.collectionId ? { kind: toKind(input.collectionId) as never } : {}),
+    },
+  })
   if (!existing) throw new AppError(404, 'Content not found', 'CONTENT_NOT_FOUND')
   const collectionId = collectionIdFromKind(existing.kind)
   if (!collectionId) throw new AppError(500, 'Stored content kind is not recognised', 'INTERNAL_ERROR')
@@ -331,6 +345,7 @@ export async function updateContent(input: UpdateContentInput) {
 export type TransitionInput = {
   workspaceId: string
   id: string
+  collectionId?: string
   userId: string | null
   role: string
   to: string
@@ -341,7 +356,13 @@ export type TransitionInput = {
 }
 
 export async function transitionContent(input: TransitionInput) {
-  const existing = await prisma.contentItem.findFirst({ where: { id: input.id, workspaceId: input.workspaceId } })
+  const existing = await prisma.contentItem.findFirst({
+    where: {
+      id: input.id,
+      workspaceId: input.workspaceId,
+      ...(input.collectionId ? { kind: toKind(input.collectionId) as never } : {}),
+    },
+  })
   if (!existing) throw new AppError(404, 'Content not found', 'CONTENT_NOT_FOUND')
   const to = input.to.toUpperCase()
   const allowed = TRANSITIONS[existing.status] ?? []
@@ -395,8 +416,14 @@ export async function transitionContent(input: TransitionInput) {
   return item
 }
 
-export async function deleteContent(workspaceId: string, id: string, userId: string) {
-  const existing = await prisma.contentItem.findFirst({ where: { id, workspaceId } })
+export async function deleteContent(workspaceId: string, id: string, userId: string, collectionId?: string) {
+  const existing = await prisma.contentItem.findFirst({
+    where: {
+      id,
+      workspaceId,
+      ...(collectionId ? { kind: toKind(collectionId) as never } : {}),
+    },
+  })
   if (!existing) throw new AppError(404, 'Content not found', 'CONTENT_NOT_FOUND')
   await logActivity({
     workspaceId,

@@ -3,6 +3,8 @@
  * persistence. Persisted leads use the existing Submission table so they are
  * automatically covered by the Data Subject Request pipeline (access/delete/export).
  */
+import { config } from "../../config/config.js";
+import { prisma } from "../../db/prisma.js";
 import { createSubmission } from "../submissions/submissions.service.js";
 import { createClassifier } from "./classifier.js";
 import { findKnowledgeAnswer } from "./knowledge-base.js";
@@ -13,6 +15,18 @@ import type { FlowSlot } from "./flow.js";
 type ChatAttachment = { name: string; type?: string; size?: number; text?: string };
 
 const classifier = createClassifier();
+
+// Cache the public workspace ID at module init; it never changes within a process.
+// In test mode the database is reset between tests, so we must not cache.
+let publicWorkspaceId: string | null = null
+
+async function getPublicWorkspaceId(): Promise<string> {
+  if (publicWorkspaceId && !config.isTest) return publicWorkspaceId
+  const ws = await prisma.workspace.findUnique({ where: { slug: config.PUBLIC_WORKSPACE_SLUG }, select: { id: true } })
+  if (!ws) throw new Error(`Public workspace "${config.PUBLIC_WORKSPACE_SLUG}" not found`)
+  if (!config.isTest) publicWorkspaceId = ws.id
+  return ws.id
+}
 
 // Flow configuration - mirrors morphe/flow/flow.yaml but with bilingual copy
 // and real TerraMorph routes. Edit copy here; no retraining needed for wording changes.
@@ -392,7 +406,9 @@ async function captureLead(slots: FlowSlot, sessionId: string, lang: "en" | "ar"
     rawContactText: slots.rawContactText,
   };
 
+  const workspaceId = await getPublicWorkspaceId()
   await createSubmission({
+    workspaceId,
     kind: "MORPHE_LEAD",
     email: slots.email ?? undefined,
     name: slots.name ?? undefined,

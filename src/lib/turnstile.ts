@@ -17,7 +17,6 @@ export interface TurnstileVerifyResult {
 export async function verifyTurnstileToken(
   token: string,
   clientIp: string,
-  expectedAction: string,
 ): Promise<TurnstileVerifyResult> {
   const secret = config.TURNSTILE_SECRET
   const allowedHostnames = new Set(config.TURNSTILE_HOSTNAMES)

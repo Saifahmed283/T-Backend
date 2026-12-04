@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import { config } from '../../config/config.js'
+import { prisma } from '../../db/prisma.js'
 import { enqueueJob } from '../../lib/job-queue.js'
 import { readObject } from '../../modules/assets/storage.js'
 import { notifySubmissionCreated } from '../../modules/notifications/submission-notifications.js'
@@ -18,6 +19,7 @@ import {
 } from '../../modules/submissions/submissions.service.js'
 import { verifyUploadToken } from '../../modules/submissions/upload-token.js'
 import { principalOf, requireAuth, requireRole } from '../middleware/requireAuth.js'
+import { sendError } from '../helpers/error-envelope.js'
 import {
   createSubmissionSchema,
   decideSubmissionSchema,
@@ -27,10 +29,22 @@ import {
 const submissionParamsSchema = z.object({ id: z.string().min(1).max(50) })
 const attachmentParamsSchema = submissionParamsSchema.extend({ attachmentId: z.string().min(1).max(50) })
 
+// Cache the public workspace ID at startup; it never changes within a process.
+// In test mode the database is reset between tests, so we must not cache.
+let publicWorkspaceId: string | null = null
+
+async function getPublicWorkspaceId(): Promise<string> {
+  if (publicWorkspaceId && !config.isTest) return publicWorkspaceId
+  const ws = await prisma.workspace.findUnique({ where: { slug: config.PUBLIC_WORKSPACE_SLUG }, select: { id: true } })
+  if (!ws) throw new Error(`Public workspace "${config.PUBLIC_WORKSPACE_SLUG}" not found`)
+  if (!config.isTest) publicWorkspaceId = ws.id
+  return ws.id
+}
+
 export async function registerSubmissionRoutes(app: FastifyInstance) {
   // Public: the marketing site has no session, so this is the one write endpoint
   // that is deliberately unauthenticated. It is covered by rate limits
-  // and the Origin CSRF check.
+  // and the Origin CSRF check. Submissions are tenant-scoped to the public workspace.
   app.post(
     '/api/v1/submissions',
     {
@@ -45,22 +59,23 @@ export async function registerSubmissionRoutes(app: FastifyInstance) {
       const body = createSubmissionSchema.parse(request.body)
       const { cfTurnstileResponse, ...submissionData } = body as { cfTurnstileResponse?: string } & typeof body
 
-      // Verify Turnstile token
-      if (!config.isTest) {
+      // Verify Turnstile token (only when configured; unset secret means it's optional)
+      if (!config.isTest && config.TURNSTILE_SECRET) {
         const clientIp = getClientIp(request)
         let result
         try {
-          result = await verifyTurnstileToken(cfTurnstileResponse ?? '', clientIp, 'contact')
+          result = await verifyTurnstileToken(cfTurnstileResponse ?? '', clientIp)
         } catch {
-          return reply.status(403).send({ error: { code: 'TURNSTILE_ERROR', message: 'Turnstile verification failed' } })
+          return sendError(reply, 403, request.id, 'TURNSTILE_ERROR', 'Turnstile verification failed')
         }
         const allowedHostnames = new Set(config.TURNSTILE_HOSTNAMES)
         if (!validateTurnstileResult(result, 'contact', allowedHostnames)) {
-          return reply.status(403).send({ error: { code: 'TURNSTILE_INVALID', message: 'Invalid Turnstile token' } })
+          return sendError(reply, 403, request.id, 'TURNSTILE_INVALID', 'Invalid Turnstile token')
         }
       }
 
-      const created = await createSubmission(submissionData)
+      const workspaceId = await getPublicWorkspaceId()
+      const created = await createSubmission({ ...submissionData, workspaceId })
       await enqueueJob('submission.notifications', () =>
         notifySubmissionCreated(
           {
@@ -82,17 +97,20 @@ export async function registerSubmissionRoutes(app: FastifyInstance) {
   // The inbox holds every tenant's inbound mail, so it is admin-only.
   app.get('/api/v1/submissions', { preHandler: [requireAuth, requireRole('admin')] }, async (request, reply) => {
     const query = listSubmissionsSchema.parse(request.query)
-    return reply.send(await listSubmissions(query))
+    const principal = principalOf(request)
+    return reply.send(await listSubmissions({ ...query, workspaceId: principal.workspaceId }))
   })
 
-  app.get('/api/v1/submissions/stats', { preHandler: [requireAuth, requireRole('admin')] }, async (_request, reply) => {
-    return reply.send(await countSubmissionsByStatus())
+  app.get('/api/v1/submissions/stats', { preHandler: [requireAuth, requireRole('admin')] }, async (request, reply) => {
+    const principal = principalOf(request)
+    return reply.send(await countSubmissionsByStatus(principal.workspaceId))
   })
 
   app.get('/api/v1/submissions/:id', { preHandler: [requireAuth, requireRole('admin')] }, async (request, reply) => {
     const { id } = submissionParamsSchema.parse(request.params)
-    const item = await getSubmission(id)
-    if (!item) return reply.status(404).send({ error: { code: 'SUBMISSION_NOT_FOUND', message: 'Submission not found' } })
+    const principal = principalOf(request)
+    const item = await getSubmission(principal.workspaceId, id)
+    if (!item) return sendError(reply, 404, request.id, 'SUBMISSION_NOT_FOUND', 'Submission not found')
     return reply.send(item)
   })
 
@@ -133,7 +151,8 @@ export async function registerSubmissionRoutes(app: FastifyInstance) {
 
   app.delete('/api/v1/submissions/:id', { preHandler: [requireAuth, requireRole('admin')] }, async (request, reply) => {
     const { id } = submissionParamsSchema.parse(request.params)
-    await deleteSubmission(id)
+    const principal = principalOf(request)
+    await deleteSubmission(principal.workspaceId, id)
     return reply.send({ deleted: true })
   })
 
@@ -161,10 +180,10 @@ export async function registerSubmissionRoutes(app: FastifyInstance) {
     }
 
     if (!token || !verifyUploadToken(id, token)) {
-      return reply.status(403).send({ error: { code: 'INVALID_UPLOAD_TOKEN', message: 'Upload link is invalid or has expired' } })
+      return sendError(reply, 403, request.id, 'INVALID_UPLOAD_TOKEN', 'Upload link is invalid or has expired')
     }
     if (!file) {
-      return reply.status(400).send({ error: { code: 'FILE_REQUIRED', message: 'Choose a file to upload' } })
+      return sendError(reply, 400, request.id, 'FILE_REQUIRED', 'Choose a file to upload')
     }
     const attachment = await addSubmissionAttachment({
       submissionId: id,
@@ -186,7 +205,7 @@ export async function registerSubmissionRoutes(app: FastifyInstance) {
       const { id, attachmentId } = attachmentParamsSchema.parse(request.params)
       const attachment = await getSubmissionAttachment(id, attachmentId)
       if (!attachment) {
-        return reply.status(404).send({ error: { code: 'ATTACHMENT_NOT_FOUND', message: 'Attachment not found' } })
+        return sendError(reply, 404, request.id, 'ATTACHMENT_NOT_FOUND', 'Attachment not found')
       }
       const stored = await readObject(attachment.storageKey, attachment.mimeType)
       const safeName = attachment.filename.replace(/"/g, '')

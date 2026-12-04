@@ -118,6 +118,7 @@ model Workspace {
   assets        Asset[]
   siteSetting   SiteSetting?
   dataRequests  DataRequest[]
+  submissions   Submission[]
 }
 
 model WorkspaceMember {
@@ -139,6 +140,7 @@ model Session {
   expiresAt        DateTime
   createdAt        DateTime @default(now())
   lastUsedAt       DateTime @default(now())
+  csrfToken        String?  // Raw CSRF token for double-submit validation (not a secret, sent to client)
   user             User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   @@index([userId])
   @@index([expiresAt])
@@ -239,10 +241,13 @@ enum SubmissionStatus {
 }
 
 // Inbound messages from the public marketing site (contact, registrations,
-// reservations, tender/career interest, document requests). Platform-level, so
-// it is deliberately not workspace-scoped: it is not tenant data.
+// reservations, tender/career interest, document requests). Tenant-scoped:
+// public submissions belong to the public workspace (PUBLIC_WORKSPACE_SLUG);
+// admin inbox queries are scoped to the authenticated admin's workspace.
 model Submission {
   id              String           @id @default(cuid())
+  workspaceId     String
+  workspace       Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   kind            SubmissionKind
   status          SubmissionStatus @default(NEW)
   email           String?
@@ -266,10 +271,10 @@ model Submission {
   attachments     SubmissionAttachment[]
   createdAt       DateTime         @default(now())
   updatedAt       DateTime         @updatedAt
-  @@index([kind, createdAt])
-  @@index([email])
-  @@index([status, createdAt])
-  @@index([reviewedAt])
+  @@index([workspaceId, kind, createdAt])
+  @@index([workspaceId, email])
+  @@index([workspaceId, status, createdAt])
+  @@index([workspaceId, reviewedAt])
 }
 
 // Every review step is recorded, not just the latest status. Notes carry the

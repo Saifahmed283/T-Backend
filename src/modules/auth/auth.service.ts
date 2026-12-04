@@ -13,11 +13,25 @@ function tokenDigest(token: string): string {
   return createHmac('sha256', config.SESSION_SECRET).update(token).digest('hex')
 }
 
-export async function createSession(userId: string, workspaceId: string): Promise<{ token: string; expiresAt: Date }> {
+// CSRF tokens are per-session random values. They are not secrets (they are
+// sent to the client), so we store them in plaintext. The security model relies
+// on the same-origin policy: an attacker cannot read the response from the
+// /api/v1/csrf-token endpoint.
+export async function createSession(userId: string, workspaceId: string): Promise<{ token: string; csrfToken: string; expiresAt: Date }> {
   const token = randomBytes(32).toString('base64url')
+  const csrfToken = randomBytes(32).toString('base64url')
   const expiresAt = new Date(Date.now() + config.SESSION_TTL_MS)
-  await prisma.session.create({ data: { id: randomUUID(), tokenHash: tokenDigest(token), userId, activeWorkspaceId: workspaceId, expiresAt } })
-  return { token, expiresAt }
+  await prisma.session.create({
+    data: {
+      id: randomUUID(),
+      tokenHash: tokenDigest(token),
+      userId,
+      activeWorkspaceId: workspaceId,
+      expiresAt,
+      csrfToken,
+    },
+  })
+  return { token, csrfToken, expiresAt }
 }
 
 export async function destroySession(token: string): Promise<void> {
@@ -64,11 +78,47 @@ export async function resolveSession(token: string): Promise<Principal | null> {
   }
 }
 
+export async function getCsrfToken(sessionToken: string): Promise<string | null> {
+  const session = await prisma.session.findUnique({
+    where: { tokenHash: tokenDigest(sessionToken) },
+    select: { csrfToken: true },
+  })
+  if (!session) return null
+  if (session.csrfToken) return session.csrfToken
+  // Sessions created before the CSRF migration have a null token. Assign it
+  // once; concurrent tabs must all receive the winning value.
+  await prisma.session.updateMany({
+    where: { tokenHash: tokenDigest(sessionToken), csrfToken: null },
+    data: { csrfToken: randomBytes(32).toString('base64url') },
+  })
+  const updated = await prisma.session.findUnique({
+    where: { tokenHash: tokenDigest(sessionToken) }, select: { csrfToken: true },
+  })
+  return updated?.csrfToken ?? null
+}
+
+export async function verifyCsrfToken(sessionToken: string, providedToken: string): Promise<boolean> {
+  const session = await prisma.session.findUnique({
+    where: { tokenHash: tokenDigest(sessionToken) },
+    select: { csrfToken: true },
+  })
+  if (!session?.csrfToken) return false
+  // Constant-time comparison to prevent timing attacks
+  const expected = session.csrfToken
+  if (expected.length !== providedToken.length) return false
+  let diff = 0
+  for (let i = 0; i < expected.length; i++) {
+    diff |= expected.charCodeAt(i) ^ providedToken.charCodeAt(i)
+  }
+  return diff === 0
+}
+
 export type AuthenticatedPrincipal = {
   user: { id: string; name: string; email: string }
   workspace: { id: string; name: string; slug: string }
   role: string
   token: string
+  csrfToken: string
   expiresAt: Date
 }
 
@@ -155,13 +205,14 @@ export async function loginWithPassword(email: string, password: string): Promis
 
   // Regenerate session on login to prevent session fixation
   await prisma.session.deleteMany({ where: { userId: user.id } })
-  const { token, expiresAt } = await createSession(user.id, membership.workspaceId)
+  const { token, csrfToken, expiresAt } = await createSession(user.id, membership.workspaceId)
 
   return {
     user: { id: user.id, name: user.name, email: user.email },
     workspace: { id: membership.workspaceId, name: membership.workspace.name, slug: membership.workspace.slug },
     role: membership.role,
     token,
+    csrfToken,
     expiresAt,
   }
 }

@@ -44,26 +44,27 @@ export async function registerContentRoutes(app: FastifyInstance) {
   })
 
   app.get('/api/v1/content/:collectionId/:id', { preHandler: requireAuth }, async (request, reply) => {
-    const { id } = contentParamsSchema.parse(request.params)
+    const { collectionId, id } = contentParamsSchema.parse(request.params)
     const { workspaceId } = principalOf(request)
-    return reply.send(await getContent(workspaceId, id))
+    return reply.send(await getContent(workspaceId, id, collectionId))
   })
 
   app.patch('/api/v1/content/:collectionId/:id', { preHandler: requireAuth }, async (request, reply) => {
-    const { id } = contentParamsSchema.parse(request.params)
+    const { collectionId, id } = contentParamsSchema.parse(request.params)
     const body = updateContentSchema.parse(request.body)
     const principal = principalOf(request)
-    const item = await updateContent({ workspaceId: principal.workspaceId, id, userId: principal.userId, ...body })
+    const item = await updateContent({ workspaceId: principal.workspaceId, id, collectionId, userId: principal.userId, ...body })
     return reply.send(item)
   })
 
   app.post('/api/v1/content/:collectionId/:id/transition', { preHandler: requireAuth }, async (request, reply) => {
-    const { id } = contentParamsSchema.parse(request.params)
+    const { collectionId, id } = contentParamsSchema.parse(request.params)
     const { to } = transitionSchema.parse(request.body)
     const principal = principalOf(request)
     const item = await transitionContent({
       workspaceId: principal.workspaceId,
       id,
+      collectionId,
       userId: principal.userId,
       role: principal.role,
       to,
@@ -75,9 +76,9 @@ export async function registerContentRoutes(app: FastifyInstance) {
     '/api/v1/content/:collectionId/:id',
     { preHandler: [requireAuth, requireRole('admin')] },
     async (request, reply) => {
-      const { id } = contentParamsSchema.parse(request.params)
+      const { collectionId, id } = contentParamsSchema.parse(request.params)
       const principal = principalOf(request)
-      return reply.send(await deleteContent(principal.workspaceId, id, principal.userId))
+      return reply.send(await deleteContent(principal.workspaceId, id, principal.userId, collectionId))
     },
   )
 }

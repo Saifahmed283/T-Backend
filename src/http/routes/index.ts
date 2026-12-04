@@ -4,6 +4,7 @@ import { registerActivityRoutes } from './activity.routes.js'
 import { registerAssetRoutes } from './assets.routes.js'
 import { registerAuthRoutes } from './auth.routes.js'
 import { registerContentRoutes } from './content.routes.js'
+import { registerCsrfRoutes } from './csrf.routes.js'
 import { registerDataRequestRoutes } from './data-requests.routes.js'
 import { registerMarketingConsentRoutes } from './marketing-consent.routes.js'
 import { registerMemberRoutes } from './members.routes.js'
@@ -159,6 +160,7 @@ export async function registerRoutes(app: FastifyInstance) {
   await registerMarketingConsentRoutes(app)
   await registerTermsAcceptanceRoutes(app)
   await registerMorpheRoutes(app)
+  await registerCsrfRoutes(app)
   // Registered as its own plugin, not called with the shared instance: the
   // plugin adds an onRequest auth hook, and calling it directly would apply
   // that hook to every sibling route (health, public content, Morphe chat).

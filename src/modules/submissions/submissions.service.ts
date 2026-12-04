@@ -8,8 +8,10 @@ import type {
   SubmissionStatus,
 } from '../../http/schemas/submission.schemas.js'
 import { createUploadToken } from './upload-token.js'
+import { isDeadlineClosed } from './deadline.js'
 
 export type CreateSubmissionInput = {
+  workspaceId: string
   kind: SubmissionKind
   email?: string
   name?: string
@@ -80,8 +82,33 @@ function serialise(row: SubmissionRow) {
 export type SubmissionView = ReturnType<typeof serialise>
 
 export async function createSubmission(input: CreateSubmissionInput) {
+  if (input.kind === 'JOB_APPLICATION') {
+    const slug = input.payload?.vacancySlug
+    const title = input.payload?.item
+    if (slug !== undefined && (typeof slug !== 'string' || !slug.trim())) {
+      throw new AppError(400, 'Choose a valid vacancy', 'INVALID_VACANCY')
+    }
+    // Generic open applications remain valid. Applications for a named role
+    // must refer to a currently published vacancy in this workspace.
+    if (slug || title) {
+      const now = new Date()
+      const vacancy = await prisma.contentItem.findFirst({
+        where: {
+          workspaceId: input.workspaceId, kind: 'VACANCY', status: 'PUBLISHED',
+          publishedAt: { not: null, lte: now },
+          OR: [{ scheduledUnpublishAt: null }, { scheduledUnpublishAt: { gt: now } }],
+          ...(typeof slug === 'string' ? { slug } : { title: String(title) }),
+        },
+        select: { data: true },
+      })
+      if (!vacancy || isDeadlineClosed((vacancy.data as Record<string, unknown> | null)?.deadline, now)) {
+        throw new AppError(409, 'This vacancy is no longer accepting applications', 'VACANCY_CLOSED')
+      }
+    }
+  }
   const submission = await prisma.submission.create({
     data: {
+      workspaceId: input.workspaceId,
       kind: input.kind,
       email: input.email ?? null,
       name: input.name ?? null,
@@ -101,6 +128,7 @@ export async function createSubmission(input: CreateSubmissionInput) {
 }
 
 export type SubmissionListInput = {
+  workspaceId: string
   kind?: SubmissionKind
   status?: SubmissionStatus
   page: number
@@ -108,8 +136,9 @@ export type SubmissionListInput = {
 }
 
 export async function listSubmissions(input: SubmissionListInput) {
-  const { kind, status, page, pageSize } = input
+  const { workspaceId, kind, status, page, pageSize } = input
   const where: Prisma.SubmissionWhereInput = {
+    workspaceId,
     ...(kind ? { kind } : {}),
     ...(status ? { status } : {}),
   }
@@ -129,8 +158,8 @@ export async function listSubmissions(input: SubmissionListInput) {
   }
 }
 
-export async function getSubmission(id: string) {
-  const item = await prisma.submission.findUnique({ where: { id }, select: submissionSelect })
+export async function getSubmission(workspaceId: string, id: string) {
+  const item = await prisma.submission.findFirst({ where: { id, workspaceId }, select: submissionSelect })
   return item ? serialise(item) : null
 }
 
@@ -222,8 +251,8 @@ async function linkExpert(
  * not at all. Email is deliberately outside the transaction.
  */
 export async function decideSubmission(input: DecideSubmissionInput) {
-  const current = await prisma.submission.findUnique({
-    where: { id: input.id },
+  const current = await prisma.submission.findFirst({
+    where: { id: input.id, workspaceId: input.actor.workspaceId },
     select: { status: true, kind: true, email: true, name: true, payload: true, expertId: true },
   })
   if (!current) throw new AppError(404, 'Submission not found', 'SUBMISSION_NOT_FOUND')
@@ -319,21 +348,22 @@ export async function decideSubmission(input: DecideSubmissionInput) {
   return result.submission
 }
 
-export async function deleteSubmission(id: string) {
+export async function deleteSubmission(workspaceId: string, id: string) {
   const attachments = await prisma.submissionAttachment.findMany({
     where: { submissionId: id },
     select: { storageKey: true },
   })
-  await prisma.submission.delete({ where: { id } })
+  await prisma.submission.delete({ where: { id, workspaceId } })
   // Best-effort: the rows are gone either way, and storage.deleteObject swallows
   // a missing object.
   await Promise.all(attachments.map((a) => deleteObject(a.storageKey)))
   return { deleted: true }
 }
 
-export async function countSubmissionsByStatus() {
+export async function countSubmissionsByStatus(workspaceId: string) {
   const counts = await prisma.submission.groupBy({
     by: ['status'],
+    where: { workspaceId },
     _count: { id: true },
   })
   return counts.reduce((acc, c) => ({ ...acc, [c.status]: c._count.id }), {} as Record<string, number>)

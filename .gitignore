@@ -3,6 +3,9 @@ dist/
 .env
 *.log
 src/generated/
+
+# Local object storage (test runs and uploads). Never commit user files.
+.data/
 login.json
 server.log
 server.err

@@ -112,7 +112,7 @@ async function main() {
       await tx.$executeRawUnsafe(`GRANT SELECT ON ${selects} TO "${APP}"`)
       await tx.$executeRawUnsafe(`GRANT INSERT, DELETE ON "Session" TO "${APP}"`)
       // resolveSession slides the idle window forward by stamping lastUsedAt.
-      await tx.$executeRawUnsafe(`GRANT UPDATE ("lastUsedAt") ON "Session" TO "${APP}"`)
+      await tx.$executeRawUnsafe(`GRANT UPDATE ("lastUsedAt", "csrfToken") ON "Session" TO "${APP}"`)
       // Public site inserts submissions; admins triage those same rows through
       // the decision PATCH and DELETE routes, so full DML is required here.
       await tx.$executeRawUnsafe(`GRANT INSERT, UPDATE, DELETE ON "Submission" TO "${APP}"`)

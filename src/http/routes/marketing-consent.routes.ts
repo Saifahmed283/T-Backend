@@ -7,6 +7,7 @@ import {
   sendMarketingConfirmationEmail,
 } from '../../modules/marketing-consent/marketing-consent.service.js'
 import { config } from '../../config/config.js'
+import { sendError } from '../helpers/error-envelope.js'
 
 const subscribeSchema = z.object({
   email: z.string().email().max(255),
@@ -65,7 +66,7 @@ export async function registerMarketingConsentRoutes(app: FastifyInstance) {
     const consent = await getMarketingConsent(email)
 
     if (!consent) {
-      return reply.status(404).send({ error: { code: 'SUBSCRIBER_NOT_FOUND', message: 'Subscriber not found' } })
+      return sendError(reply, 404, request.id, 'SUBSCRIBER_NOT_FOUND', 'Subscriber not found')
     }
 
     return reply.send(consent)

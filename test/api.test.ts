@@ -2,11 +2,13 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import type { FastifyInstance } from 'fastify'
 import { buildApp } from '../src/app.js'
 import { prisma } from '../src/db/prisma.js'
+import type { Prisma } from '../src/db/prisma.js'
 import { config } from '../src/config/config.js'
 import { hashPassword } from '../src/security/passwords.js'
 import { publishDueContent } from '../src/modules/content/scheduler.js'
 import { clearEmailOutbox, getEmailOutbox } from '../src/modules/email/email.service.js'
 import { truncateAll } from './db.js'
+import type { SubmissionKind } from '@prisma/client'
 
 const PASSWORD = 'Integration-Password-1'
 
@@ -71,7 +73,7 @@ async function clearFixtures() {
   await truncateAll(prisma)
 }
 
-async function login(email: string): Promise<string> {
+async function login(email: string): Promise<{ cookie: string; csrfToken: string }> {
   const res = await app.inject({
     method: 'POST',
     url: '/api/v1/auth/login',
@@ -80,7 +82,52 @@ async function login(email: string): Promise<string> {
   expect(res.statusCode).toBe(200)
   const cookie = res.headers['set-cookie']
   const raw = Array.isArray(cookie) ? cookie[0] : cookie
-  return String(raw).split(';')[0]!
+  const cookieStr = String(raw).split(';')[0]!
+  const csrfToken = res.json().csrfToken
+  expect(csrfToken).toBeDefined()
+  return { cookie: cookieStr, csrfToken }
+}
+
+/** Make an authenticated request with CSRF token for state-changing methods. */
+async function authedRequest(
+  method: string,
+  url: string,
+  auth: { cookie: string; csrfToken: string },
+  payload?: unknown,
+) {
+  const isStateChanging = ['POST', 'PATCH', 'PUT', 'DELETE'].includes(method.toUpperCase())
+  return app.inject({
+    method,
+    url,
+    headers: {
+      cookie: auth.cookie,
+      ...(isStateChanging ? { 'x-csrf-token': auth.csrfToken } : {}),
+    },
+    payload,
+  })
+}
+
+/** Create a submission directly in a workspace (bypasses public API tenancy). */
+async function createSubmissionInWorkspace(
+  workspaceId: string,
+  input: { kind: SubmissionKind; email?: string; name?: string; message?: string; payload?: Record<string, unknown>; locale?: string; source?: string },
+) {
+  const submission = await prisma.submission.create({
+    data: {
+      workspaceId,
+      kind: input.kind,
+      email: input.email ?? null,
+      name: input.name ?? null,
+      message: input.message ?? null,
+      source: input.source ?? null,
+      payload: input.payload as Prisma.InputJsonValue | undefined,
+      locale: input.locale ?? 'en',
+    },
+    select: { id: true },
+  })
+  // Generate upload token the same way the service does
+  const { createUploadToken } = await import('../src/modules/submissions/upload-token.js')
+  return { ...submission, uploadToken: createUploadToken(submission.id) }
 }
 
 beforeAll(async () => {
@@ -127,7 +174,7 @@ describe('authentication', () => {
   })
 
   it('never returns the password hash', async () => {
-    const cookie = await login('a@test.local')
+    const { cookie } = await login('a@test.local')
     const res = await app.inject({ method: 'GET', url: '/api/v1/auth/me', headers: { cookie } })
     expect(res.statusCode).toBe(200)
     expect(JSON.stringify(res.json())).not.toContain('scrypt')
@@ -152,7 +199,7 @@ describe('authentication', () => {
   })
 
   it('rejects an expired session and cleans it up', async () => {
-    const cookie = await login('a@test.local')
+    const { cookie } = await login('a@test.local')
     await prisma.session.updateMany({ data: { expiresAt: new Date(Date.now() - 1000) } })
     const res = await app.inject({ method: 'GET', url: '/api/v1/content/counts', headers: { cookie } })
     expect(res.statusCode).toBe(401)
@@ -160,18 +207,18 @@ describe('authentication', () => {
   })
 
   it('invalidates the session when membership is revoked', async () => {
-    const cookie = await login('a@test.local')
+    const { cookie } = await login('a@test.local')
     await prisma.workspaceMember.deleteMany({ where: { userId: userA.id } })
     const res = await app.inject({ method: 'GET', url: '/api/v1/content/counts', headers: { cookie } })
     expect(res.statusCode).toBe(401)
   })
 
   it('destroys the session on logout, including for a bodyless request', async () => {
-    const cookie = await login('a@test.local')
-    const res = await app.inject({ method: 'POST', url: '/api/v1/auth/logout', headers: { cookie } })
+    const auth = await login('a@test.local')
+    const res = await authedRequest('POST', '/api/v1/auth/logout', auth)
     expect(res.statusCode).toBe(204)
     expect(await prisma.session.count()).toBe(0)
-    const after = await app.inject({ method: 'GET', url: '/api/v1/content/counts', headers: { cookie } })
+    const after = await app.inject({ method: 'GET', url: '/api/v1/content/counts', headers: { cookie: auth.cookie } })
     expect(after.statusCode).toBe(401)
   })
 
@@ -185,24 +232,14 @@ describe('authentication', () => {
   })
 
   it('rejects a password change with the wrong current password', async () => {
-    const cookie = await login('a@test.local')
-    const res = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/password',
-      headers: { cookie },
-      payload: { currentPassword: 'wrong', newPassword: 'Another-Password-9' },
-    })
+    const auth = await login('a@test.local')
+    const res = await authedRequest('POST', '/api/v1/auth/password', auth, { currentPassword: 'wrong', newPassword: 'Another-Password-9' })
     expect(res.statusCode).toBe(403)
   })
 
   it('logs other devices out after a password change', async () => {
-    const cookie = await login('a@test.local')
-    const res = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/password',
-      headers: { cookie },
-      payload: { currentPassword: PASSWORD, newPassword: 'Another-Password-9' },
-    })
+    const auth = await login('a@test.local')
+    const res = await authedRequest('POST', '/api/v1/auth/password', auth, { currentPassword: PASSWORD, newPassword: 'Another-Password-9' })
     expect(res.statusCode).toBe(204)
     expect(await prisma.session.count()).toBe(0)
   })
@@ -232,7 +269,7 @@ describe('authentication', () => {
   })
 
   it('resets the password once, consumes the link and signs out every session', async () => {
-    const cookie = await login('a@test.local')
+    const auth = await login('a@test.local')
     await app.inject({ method: 'POST', url: '/api/v1/auth/password/forgot', payload: { email: 'a@test.local' } })
     const token = resetTokenFrom(getEmailOutbox()[0]!.text)
     const newPassword = 'Brand-New-Password-42'
@@ -243,7 +280,7 @@ describe('authentication', () => {
 
     expect(await prisma.session.count()).toBe(0)
     expect(await prisma.passwordResetToken.count()).toBe(0)
-    expect((await app.inject({ method: 'GET', url: '/api/v1/auth/me', headers: { cookie } })).statusCode).toBe(401)
+    expect((await app.inject({ method: 'GET', url: '/api/v1/auth/me', headers: { cookie: auth.cookie } })).statusCode).toBe(401)
 
     const reuse = await app.inject({ method: 'POST', url: '/api/v1/auth/password/reset', payload: { token, newPassword: 'Another-Password-77' } })
     expect(reuse.statusCode).toBe(400)
@@ -281,15 +318,15 @@ describe('authentication', () => {
 
 describe('workspace tenancy', () => {
   it('scopes the activity feed and never leaks another tenant entries', async () => {
-    const cookie = await login('a@test.local')
+    const { cookie } = await login('a@test.local')
     const res = await app.inject({ method: 'GET', url: '/api/v1/activity', headers: { cookie } })
     const messages = res.json().items.map((i: { message: string }) => i.message)
     expect(messages).toEqual(['Tenant A note'])
   })
 
   it('scopes content counts to the caller workspace', async () => {
-    const cookieA = await login('a@test.local')
-    const cookieB = await login('b@test.local')
+    const { cookie: cookieA } = await login('a@test.local')
+    const { cookie: cookieB } = await login('b@test.local')
     const countsA = (await app.inject({ method: 'GET', url: '/api/v1/content/counts', headers: { cookie: cookieA } })).json()
     const countsB = (await app.inject({ method: 'GET', url: '/api/v1/content/counts', headers: { cookie: cookieB } })).json()
     expect(countsA.total).toBeGreaterThanOrEqual(0)
@@ -297,8 +334,8 @@ describe('workspace tenancy', () => {
   })
 
   it('scopes submissions to the caller workspace', async () => {
-    const cookieA = await login('a@test.local')
-    const cookieB = await login('b@test.local')
+    const { cookie: cookieA } = await login('a@test.local')
+    const { cookie: cookieB } = await login('b@test.local')
     const subsA = (await app.inject({ method: 'GET', url: '/api/v1/submissions', headers: { cookie: cookieA } })).json()
     const subsB = (await app.inject({ method: 'GET', url: '/api/v1/submissions', headers: { cookie: cookieB } })).json()
     expect(subsA.pagination.total).toBeGreaterThanOrEqual(0)
@@ -340,10 +377,11 @@ describe('public submissions', () => {
   })
 
   it('lists submissions for an authenticated admin, newest first', async () => {
-    await app.inject({ method: 'POST', url: '/api/v1/submissions', payload: { kind: 'TENDER_INTEREST', email: 'a@b.co', payload: { item: 'Urban mobility' } } })
-    await app.inject({ method: 'POST', url: '/api/v1/submissions', payload: { kind: 'SEAT_RESERVATION', email: 'c@d.co', payload: { programme: 'LED course' } } })
+    // Create submissions directly in wsA (admin's workspace) since public submissions go to wsPub
+    await createSubmissionInWorkspace(wsA.id, { kind: 'TENDER_INTEREST', email: 'a@b.co', payload: { item: 'Urban mobility' } })
+    await createSubmissionInWorkspace(wsA.id, { kind: 'SEAT_RESERVATION', email: 'c@d.co', payload: { programme: 'LED course' } })
 
-    const cookie = await login('a@test.local')
+    const { cookie } = await login('a@test.local')
     const all = await app.inject({ method: 'GET', url: '/api/v1/submissions', headers: { cookie } })
     expect(all.statusCode).toBe(200)
     expect(all.json().pagination.total).toBe(2)
@@ -400,56 +438,30 @@ describe('submission decisions', () => {
   }
 
   it('guards notes, records the trail and creates an expert on approval', async () => {
-    const created = (
-      await app.inject({
-        method: 'POST',
-        url: '/api/v1/submissions',
-        payload: {
-          kind: 'EXPERT_REGISTRATION',
-          email: 'new-expert@test.local',
-          name: 'Layla Haddad',
-          locale: 'ar',
-          payload: { sector: 'Education', country: 'Jordan' },
-        },
-      })
-    ).json()
-    const cookie = await login('a@test.local')
+    const created = await createSubmissionInWorkspace(wsA.id, {
+      kind: 'EXPERT_REGISTRATION',
+      email: 'new-expert@test.local',
+      name: 'Layla Haddad',
+      locale: 'ar',
+      payload: { sector: 'Education', country: 'Jordan' },
+    })
+    const auth = await login('a@test.local')
 
     // Cannot approve straight from NEW, and a review needs a real note.
-    const jump = await app.inject({
-      method: 'PATCH',
-      url: `/api/v1/submissions/${created.id}/status`,
-      headers: { cookie },
-      payload: { status: 'APPROVED', note: 'Looks fine' },
-    })
+    const jump = await authedRequest('PATCH', `/api/v1/submissions/${created.id}/status`, auth, { status: 'APPROVED', note: 'Looks fine' })
     expect(jump.statusCode).toBe(422)
     expect(jump.json().error.code).toBe('INVALID_TRANSITION')
 
-    const noNote = await app.inject({
-      method: 'PATCH',
-      url: `/api/v1/submissions/${created.id}/status`,
-      headers: { cookie },
-      payload: { status: 'IN_REVIEW' },
-    })
+    const noNote = await authedRequest('PATCH', `/api/v1/submissions/${created.id}/status`, auth, { status: 'IN_REVIEW' })
     expect(noNote.statusCode).toBe(400)
     expect(noNote.json().error.details.fieldErrors.note).toBeTruthy()
 
-    const reviewed = await app.inject({
-      method: 'PATCH',
-      url: `/api/v1/submissions/${created.id}/status`,
-      headers: { cookie },
-      payload: { status: 'IN_REVIEW', note: 'Checking credentials' },
-    })
+    const reviewed = await authedRequest('PATCH', `/api/v1/submissions/${created.id}/status`, auth, { status: 'IN_REVIEW', note: 'Checking credentials' })
     expect(reviewed.statusCode).toBe(200)
     expect(reviewed.json().status).toBe('IN_REVIEW')
     expect(reviewed.json().reviewedAt).toBeTruthy()
 
-    const approved = await app.inject({
-      method: 'PATCH',
-      url: `/api/v1/submissions/${created.id}/status`,
-      headers: { cookie },
-      payload: { status: 'APPROVED', note: 'Credentials verified' },
-    })
+    const approved = await authedRequest('PATCH', `/api/v1/submissions/${created.id}/status`, auth, { status: 'APPROVED', note: 'Credentials verified' })
     expect(approved.statusCode).toBe(200)
     expect(approved.json().status).toBe('APPROVED')
     expect(approved.json().expertId).toBeTruthy()
@@ -472,48 +484,29 @@ describe('submission decisions', () => {
     expect(mail?.to).toBe('new-expert@test.local')
     expect(mail?.subject).toContain('تمت الموافقة')
 
-    const archived = await app.inject({
-      method: 'PATCH',
-      url: `/api/v1/submissions/${created.id}/status`,
-      headers: { cookie },
-      payload: { status: 'ARCHIVED' },
-    })
+    const archived = await authedRequest('PATCH', `/api/v1/submissions/${created.id}/status`, auth, { status: 'ARCHIVED' })
     expect(archived.statusCode).toBe(200)
     expect(archived.json().status).toBe('ARCHIVED')
   })
 
   it('requires a reason for rejection and links an existing expert without duplicating', async () => {
-    await app.inject({
-      method: 'POST',
-      url: '/api/v1/submissions',
-      payload: { kind: 'JOB_APPLICATION', email: 'expert-a@test.local', name: 'Expert A' },
+    const first = await createSubmissionInWorkspace(wsA.id, {
+      kind: 'JOB_APPLICATION',
+      email: 'expert-a@test.local',
+      name: 'Expert A',
     })
-    const listed = await app.inject({ method: 'GET', url: '/api/v1/submissions', headers: { cookie: await login('a@test.local') } })
+    const auth = await login('a@test.local')
+    const listed = await app.inject({ method: 'GET', url: '/api/v1/submissions', headers: { cookie: auth.cookie } })
     const submission = listed.json().items[0]!
-    const cookie = await login('a@test.local')
+    expect(submission.id).toBe(first.id)
 
-    const missing = await app.inject({
-      method: 'PATCH',
-      url: `/api/v1/submissions/${submission.id}/status`,
-      headers: { cookie },
-      payload: { status: 'REJECTED' },
-    })
+    const missing = await authedRequest('PATCH', `/api/v1/submissions/${submission.id}/status`, auth, { status: 'REJECTED' })
     expect(missing.statusCode).toBe(400)
 
-    const accepted = await app.inject({
-      method: 'PATCH',
-      url: `/api/v1/submissions/${submission.id}/status`,
-      headers: { cookie },
-      payload: { status: 'IN_REVIEW', note: 'Screening the profile' },
-    })
+    const accepted = await authedRequest('PATCH', `/api/v1/submissions/${submission.id}/status`, auth, { status: 'IN_REVIEW', note: 'Screening the profile' })
     expect(accepted.statusCode).toBe(200)
 
-    const rejected = await app.inject({
-      method: 'PATCH',
-      url: `/api/v1/submissions/${submission.id}/status`,
-      headers: { cookie },
-      payload: { status: 'REJECTED', reason: 'Role has been filled' },
-    })
+    const rejected = await authedRequest('PATCH', `/api/v1/submissions/${submission.id}/status`, auth, { status: 'REJECTED', reason: 'Role has been filled' })
     expect(rejected.statusCode).toBe(200)
     expect(rejected.json().rejectionReason).toBe('Role has been filled')
     const mail = getEmailOutbox().find((m) => m.kind === 'submission.rejected')
@@ -521,24 +514,14 @@ describe('submission decisions', () => {
     expect(mail?.text).toContain('Role has been filled')
 
     // A second submission for the same email must reuse the Expert row.
-    const second = await app.inject({
-      method: 'POST',
-      url: '/api/v1/submissions',
-      payload: { kind: 'EXPERT_REGISTRATION', email: 'expert-a@test.local', name: 'Expert A' },
+    const second = await createSubmissionInWorkspace(wsA.id, {
+      kind: 'EXPERT_REGISTRATION',
+      email: 'expert-a@test.local',
+      name: 'Expert A',
     })
-    const inReview = await app.inject({
-      method: 'PATCH',
-      url: `/api/v1/submissions/${second.json().id}/status`,
-      headers: { cookie },
-      payload: { status: 'IN_REVIEW', note: 'Second application' },
-    })
+    const inReview = await authedRequest('PATCH', `/api/v1/submissions/${second.id}/status`, auth, { status: 'IN_REVIEW', note: 'Second application' })
     expect(inReview.statusCode).toBe(200)
-    const approved = await app.inject({
-      method: 'PATCH',
-      url: `/api/v1/submissions/${second.json().id}/status`,
-      headers: { cookie },
-      payload: { status: 'APPROVED', note: 'Approved again' },
-    })
+    const approved = await authedRequest('PATCH', `/api/v1/submissions/${second.id}/status`, auth, { status: 'APPROVED', note: 'Approved again' })
     expect(approved.statusCode).toBe(200)
     const matches = await prisma.expert.findMany({ where: { email: 'expert-a@test.local' } })
     expect(matches).toHaveLength(1)
@@ -546,13 +529,11 @@ describe('submission decisions', () => {
   })
 
   it('stores attachments with a capability token and serves them only to admins', async () => {
-    const created = (
-      await app.inject({
-        method: 'POST',
-        url: '/api/v1/submissions',
-        payload: { kind: 'JOB_APPLICATION', email: 'cv@test.local', name: 'CV Sender' },
-      })
-    ).json()
+    const created = await createSubmissionInWorkspace(wsA.id, {
+      kind: 'JOB_APPLICATION',
+      email: 'cv@test.local',
+      name: 'CV Sender',
+    })
     const upload = multipart(
       { token: created.uploadToken, kind: 'CV' },
       { name: 'cv.pdf', type: 'application/pdf', bytes: Buffer.from('%PDF-1.4 test cv') },
@@ -580,11 +561,11 @@ describe('submission decisions', () => {
     })
     expect(denied.statusCode).toBe(403)
 
-    const cookie = await login('a@test.local')
+    const auth = await login('a@test.local')
     const detail = await app.inject({
       method: 'GET',
       url: `/api/v1/submissions/${created.id}`,
-      headers: { cookie },
+      headers: { cookie: auth.cookie },
     })
     expect(detail.json().attachments).toHaveLength(1)
     const attachmentId = detail.json().attachments[0].id
@@ -592,7 +573,7 @@ describe('submission decisions', () => {
     const content = await app.inject({
       method: 'GET',
       url: `/api/v1/submissions/${created.id}/attachments/${attachmentId}/content`,
-      headers: { cookie },
+      headers: { cookie: auth.cookie },
     })
     expect(content.statusCode).toBe(200)
     expect(content.headers['content-type']).toContain('application/pdf')
@@ -699,20 +680,24 @@ describe('role-based access and csrf', () => {
     const member = await prisma.user.create({ data: { name: 'Member', email: 'member@test.local', passwordHash: hash } })
     await prisma.workspaceMember.create({ data: { workspaceId: wsA.id, userId: member.id, role: 'member' } })
 
-    const cookie = await login('member@test.local')
+    const { cookie } = await login('member@test.local')
     const res = await app.inject({ method: 'GET', url: '/api/v1/submissions', headers: { cookie } })
     expect(res.statusCode).toBe(403)
     expect(res.json().error.code).toBe('FORBIDDEN')
   })
 
   it('blocks a state-changing request from a disallowed origin', async () => {
+    // Test unauthenticated request to a non-exempt endpoint (if any existed)
+    // Since all public endpoints are now exempt, test the authenticated path:
+    // an authenticated request without X-CSRF-Token should be rejected
+    const auth = await login('a@test.local')
     const res = await app.inject({
       method: 'POST',
-      url: '/api/v1/auth/login',
-      headers: { origin: 'https://evil.example' },
-      payload: { email: 'a@test.local', password: PASSWORD },
+      url: '/api/v1/auth/logout',
+      headers: { origin: 'https://evil.example', cookie: auth.cookie },
     })
     expect(res.statusCode).toBe(403)
+    // Origin checks also apply to requests carrying a session cookie.
     expect(res.json().error.code).toBe('CSRF_BLOCKED')
   })
 
@@ -733,17 +718,12 @@ describe('member administration', () => {
     const member = await prisma.user.create({ data: { name: 'Role Target', email: 'role-target@test.local', passwordHash: hash } })
     await prisma.workspaceMember.create({ data: { workspaceId: wsA.id, userId: member.id, role: 'member' } })
 
-    const cookie = await login('a@test.local')
-    const res = await app.inject({
-      method: 'PATCH',
-      url: `/api/v1/members/${member.id}`,
-      headers: { cookie },
-      payload: { role: 'lead' },
-    })
+    const auth = await login('a@test.local')
+    const res = await authedRequest('PATCH', `/api/v1/members/${member.id}`, auth, { role: 'lead' })
     expect(res.statusCode).toBe(200)
     expect(res.json().role).toBe('lead')
 
-    const feed = await app.inject({ method: 'GET', url: '/api/v1/activity?limit=50', headers: { cookie } })
+    const feed = await app.inject({ method: 'GET', url: '/api/v1/activity?limit=50', headers: { cookie: auth.cookie } })
     const entry = feed.json().items.find((item: { type: string }) => item.type === 'MEMBER_ROLE_CHANGED')
     expect(entry).toMatchObject({
       type: 'MEMBER_ROLE_CHANGED',
@@ -754,13 +734,8 @@ describe('member administration', () => {
   })
 
   it('refuses to let an admin demote their own account', async () => {
-    const cookie = await login('a@test.local')
-    const res = await app.inject({
-      method: 'PATCH',
-      url: `/api/v1/members/${userA.id}`,
-      headers: { cookie },
-      payload: { role: 'member' },
-    })
+    const auth = await login('a@test.local')
+    const res = await authedRequest('PATCH', `/api/v1/members/${userA.id}`, auth, { role: 'member' })
     expect(res.statusCode).toBe(409)
     expect(res.json().error.code).toBe('SELF_DEMOTION_BLOCKED')
   })
@@ -799,13 +774,8 @@ describe('public website content', () => {
   })
 
   it('publishes through the workflow and serves it publicly without internal fields', async () => {
-    const cookie = await login('pub@test.local')
-    const created = await app.inject({
-      method: 'POST',
-      url: '/api/v1/content/assignments',
-      headers: { cookie },
-      payload: { data: { title: { en: 'Transparent water work', ar: 'عمل الماء' }, client: 'Ministry', valueBand: 'internal-only' } },
-    })
+    const auth = await login('pub@test.local')
+    const created = await authedRequest('POST', '/api/v1/content/assignments', auth, { data: { title: { en: 'Transparent water work', ar: 'عمل الماء' }, client: 'Ministry', valueBand: 'internal-only' } })
     expect(created.statusCode).toBe(201)
     const { id, slug } = created.json()
     expect(slug).toBe('transparent-water-work')
@@ -813,12 +783,7 @@ describe('public website content', () => {
     // Still a draft: invisible to the public site.
     expect((await app.inject({ method: 'GET', url: `/api/v1/public/content/assignments/${slug}` })).statusCode).toBe(404)
 
-    const published = await app.inject({
-      method: 'POST',
-      url: `/api/v1/content/assignments/${id}/transition`,
-      headers: { cookie },
-      payload: { to: 'PUBLISHED' },
-    })
+    const published = await authedRequest('POST', `/api/v1/content/assignments/${id}/transition`, auth, { to: 'PUBLISHED' })
     expect(published.statusCode).toBe(200)
 
     const detail = await app.inject({ method: 'GET', url: `/api/v1/public/content/assignments/${slug}` })
@@ -856,40 +821,25 @@ describe('public website content', () => {
 
 describe('scheduled publishing', () => {
   async function createScheduled(scheduledPublishAt: string) {
-    const cookie = await login('pub@test.local')
-    const created = await app.inject({
-      method: 'POST',
-      url: '/api/v1/content/assignments',
-      headers: { cookie },
-      payload: {
-        data: { title: { en: 'Scheduled water work' }, client: 'Ministry' },
-        scheduledPublishAt,
-      },
+    const auth = await login('pub@test.local')
+    const created = await authedRequest('POST', '/api/v1/content/assignments', auth, {
+      data: { title: { en: 'Scheduled water work' }, client: 'Ministry' },
+      scheduledPublishAt,
     })
     expect(created.statusCode).toBe(201)
     const { id, slug } = created.json()
     for (const to of ['REVIEW', 'APPROVED'] as const) {
-      const next = await app.inject({
-        method: 'POST',
-        url: `/api/v1/content/assignments/${id}/transition`,
-        headers: { cookie },
-        payload: { to },
-      })
+      const next = await authedRequest('POST', `/api/v1/content/assignments/${id}/transition`, auth, { to })
       expect(next.statusCode, to).toBe(200)
     }
-    const scheduled = await app.inject({
-      method: 'POST',
-      url: `/api/v1/content/assignments/${id}/transition`,
-      headers: { cookie },
-      payload: { to: 'SCHEDULED' },
-    })
+    const scheduled = await authedRequest('POST', `/api/v1/content/assignments/${id}/transition`, auth, { to: 'SCHEDULED' })
     expect(scheduled.statusCode).toBe(200)
     expect(scheduled.json().scheduledPublishAt).toBeTruthy()
-    return { id, slug, cookie }
+    return { id, slug, auth }
   }
 
   it('publishes an overdue item once and logs AUTO_PUBLISHED', async () => {
-    const { id, slug, cookie } = await createScheduled(new Date(Date.now() - 60_000).toISOString())
+    const { id, slug, auth } = await createScheduled(new Date(Date.now() - 60_000).toISOString())
 
     // Still scheduled: invisible to the public site.
     expect((await app.inject({ method: 'GET', url: `/api/v1/public/content/assignments/${slug}` })).statusCode).toBe(404)
@@ -897,7 +847,7 @@ describe('scheduled publishing', () => {
     const [first, second] = await Promise.all([publishDueContent(), publishDueContent()])
     expect(first.published + second.published).toBe(1)
 
-    const item = await app.inject({ method: 'GET', url: `/api/v1/content/assignments/${id}`, headers: { cookie } })
+    const item = await app.inject({ method: 'GET', url: `/api/v1/content/assignments/${id}`, headers: { cookie: auth.cookie } })
     expect(item.json().status).toBe('PUBLISHED')
     expect(item.json().publishedAt).toBeTruthy()
     expect(item.json().scheduledPublishAt).toBeNull()
@@ -905,7 +855,7 @@ describe('scheduled publishing', () => {
     const detail = await app.inject({ method: 'GET', url: `/api/v1/public/content/assignments/${slug}` })
     expect(detail.statusCode).toBe(200)
 
-    const activity = await app.inject({ method: 'GET', url: '/api/v1/activity?limit=20', headers: { cookie } })
+    const activity = await app.inject({ method: 'GET', url: '/api/v1/activity?limit=20', headers: { cookie: auth.cookie } })
     const auto = activity.json().items.filter((a: { type: string }) => a.type === 'AUTO_PUBLISHED')
     expect(auto).toHaveLength(1)
     expect(auto[0].message).toContain('Auto-published')
@@ -916,41 +866,21 @@ describe('scheduled publishing', () => {
   })
 
   it('leaves future-scheduled items scheduled', async () => {
-    const { id, cookie } = await createScheduled(new Date(Date.now() + 3_600_000).toISOString())
+    const { id, auth } = await createScheduled(new Date(Date.now() + 3_600_000).toISOString())
     const result = await publishDueContent()
     expect(result.published).toBe(0)
-    const item = await app.inject({ method: 'GET', url: `/api/v1/content/assignments/${id}`, headers: { cookie } })
+    const item = await app.inject({ method: 'GET', url: `/api/v1/content/assignments/${id}`, headers: { cookie: auth.cookie } })
     expect(item.json().status).toBe('SCHEDULED')
   })
 
   it('refuses to schedule without a publish time', async () => {
-    const cookie = await login('pub@test.local')
-    const created = await app.inject({
-      method: 'POST',
-      url: '/api/v1/content/assignments',
-      headers: { cookie },
-      payload: { data: { title: { en: 'No schedule' }, client: 'Ministry' }, sourceReference: null, scheduledPublishAt: null, scheduledUnpublishAt: null },
-    })
-    const approve = await app.inject({
-      method: 'POST',
-      url: `/api/v1/content/assignments/${created.json().id}/transition`,
-      headers: { cookie },
-      payload: { to: 'REVIEW' },
-    })
+    const auth = await login('pub@test.local')
+    const created = await authedRequest('POST', '/api/v1/content/assignments', auth, { data: { title: { en: 'No schedule' }, client: 'Ministry' }, sourceReference: null, scheduledPublishAt: null, scheduledUnpublishAt: null })
+    const approve = await authedRequest('POST', `/api/v1/content/assignments/${created.json().id}/transition`, auth, { to: 'REVIEW' })
     expect(approve.statusCode).toBe(200)
-    const approved = await app.inject({
-      method: 'POST',
-      url: `/api/v1/content/assignments/${created.json().id}/transition`,
-      headers: { cookie },
-      payload: { to: 'APPROVED' },
-    })
+    const approved = await authedRequest('POST', `/api/v1/content/assignments/${created.json().id}/transition`, auth, { to: 'APPROVED' })
     expect(approved.statusCode).toBe(200)
-    const res = await app.inject({
-      method: 'POST',
-      url: `/api/v1/content/assignments/${created.json().id}/transition`,
-      headers: { cookie },
-      payload: { to: 'SCHEDULED' },
-    })
+    const res = await authedRequest('POST', `/api/v1/content/assignments/${created.json().id}/transition`, auth, { to: 'SCHEDULED' })
     expect(res.statusCode).toBe(422)
     expect(res.json().error.code).toBe('SCHEDULE_REQUIRED')
   })
