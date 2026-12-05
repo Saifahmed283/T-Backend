@@ -3,8 +3,10 @@ allowBuilds:
   esbuild@0.28.2: true
   prisma@7.10.1: true
 minimumReleaseAgeExclude:
+  - effect@3.22.1
   - nodemailer@10.6.3
   - '@fastify/busboy@3.2.7'
 overrides:
+  '@prisma/config>effect': 3.22.1
   '@fastify/busboy@^3.0.0': 3.2.7
   mysql2@^3.0.0: 3.26.0

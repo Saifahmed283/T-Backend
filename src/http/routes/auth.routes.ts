@@ -32,7 +32,7 @@ export async function registerAuthRoutes(app: FastifyInstance) {
 
     const principal = await loginWithPassword(email, password)
     setSessionCookie(request, reply, principal.token, principal.expiresAt)
-    return reply.send({
+    return reply.header('Cache-Control', 'no-store').send({
       user: principal.user,
       workspace: principal.workspace,
       role: principal.role,
@@ -50,7 +50,7 @@ export async function registerAuthRoutes(app: FastifyInstance) {
 
   app.get('/api/v1/auth/me', { preHandler: requireAuth }, async (request, reply) => {
     const principal = principalOf(request)
-    return reply.send({
+    return reply.header('Cache-Control', 'no-store').send({
       user: { id: principal.userId, name: principal.name, email: principal.email },
       workspace: { id: principal.workspaceId, slug: principal.workspaceSlug },
       role: principal.role,
