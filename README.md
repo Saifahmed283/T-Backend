@@ -49,7 +49,7 @@ Copy `.env.example` to `.env` and fill it in. `.env` is gitignored and must neve
 ## Quick start
 
 ```bash
-npm ci
+pnpm install --frozen-lockfile
 cp .env.example .env          # edit the URLs, passwords and SESSION_SECRET
 npm run prisma:generate
 npm run db:roles              # creates terramorph_app from DB_APP_PASSWORD
@@ -64,7 +64,7 @@ npm run dev                   # http://localhost:4000
 ## Scripts
 
 - `npm run dev` — development server with reload (port 4000)
-- `npm run build` — generate Prisma client, apply migrations, compile
+- `npm run build` — generate the Prisma client and compile without applying migrations
 - `npm run typecheck` / `npm run lint` — TypeScript and ESLint
 - `npm test` / `npm run test:watch` — Vitest
 - `npm run check` — typecheck, lint and tests in one go (the CI gate)
@@ -78,6 +78,15 @@ npm run dev                   # http://localhost:4000
 - `npm run db:privileges:inspect` — print the runtime role's actual privileges
 - `npm run probe:smoke` — live end-to-end probes against a running server (PowerShell)
 - `npm run probe:tenancy` — proves two tenants cannot see each other's data
+
+### Releasing schema changes
+
+Build and check the release commit first. Run `pnpm prisma:deploy` as a separate,
+approved step against the target database, with `DIRECT_URL` explicitly set to
+its migration connection. Keep the migration credential out of the Hostinger
+application environment. The application uses the least-privilege
+`DATABASE_URL`. Rehearse the migration in staging and keep the previous app
+version compatible with the expanded schema before promoting the release.
 
 ## Authentication and sessions
 

@@ -19,6 +19,6 @@ export default defineConfig({
   datasource: {
     // process.env, not env(): env() throws during `prisma generate` when the
     // var is unset (e.g. typecheck-only CI jobs without a database).
-    url: process.env.DIRECT_URL ?? process.env.DATABASE_URL,
+    url: process.env.DIRECT_URL,
   },
 })
